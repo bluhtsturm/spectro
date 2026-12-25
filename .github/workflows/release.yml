@@ -52,14 +52,16 @@ jobs:
             type=semver,pattern={{major}}.{{minor}}
             type=raw,value=latest,enable={{is_default_branch}}
 
-      - name: Bauen, bei einem Tag auch veröffentlichen
+      # Hier wird noch nichts veröffentlicht: erst wenn beide Plattformen
+      # gestartet sind und antworten, bekommt das Image seine Tags. Vorher
+      # stand ein Image, das nicht startet, schon als "latest" in der Registry,
+      # wenn die Prüfung danach fehlschlug.
+      - name: Für beide Plattformen bauen
         uses: docker/build-push-action@v7
         with:
           context: .
           platforms: linux/amd64,linux/arm64
-          push: ${{ env.VEROEFFENTLICHEN == 'true' }}
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+          push: false
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
@@ -108,6 +110,18 @@ jobs:
             docker rm -f "pruefung-$arch" > /dev/null
             echo "::endgroup::"
           done
+
+      # Derselbe Builder, dieselben Schichten: neu sind nur Beschriftungen und Tags
+      - name: Veröffentlichen
+        if: env.VEROEFFENTLICHEN == 'true'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
 
   seite:
     needs: image

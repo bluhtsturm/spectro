@@ -27,6 +27,7 @@ class _ChannelSTFT:
     cols: list = field(default_factory=list)
     pending: list = field(default_factory=list)
     pool: int = 1
+    davor: np.ndarray = field(default_factory=lambda: np.empty(0, dtype=np.float32))
 
     def feed(self, samples: np.ndarray) -> None:
         self.buf = np.concatenate((self.buf, samples)) if self.buf.size else samples
@@ -35,6 +36,9 @@ class _ChannelSTFT:
         n = 1 + (self.buf.size - self.nfft) // self.hop
         view = np.lib.stride_tricks.sliding_window_view(self.buf, self.nfft)[::self.hop][:n]
         spec = np.abs(np.fft.rfft(view * self.window, axis=1)).astype(np.float32)
+        # der letzte Vorschub vor dem Rest: finish() braucht ihn fuer ein
+        # volles Fenster, das genau am Ende der Aufnahme abschliesst
+        self.davor = self.buf[(n - 1) * self.hop:n * self.hop].copy()
         self.buf = self.buf[n * self.hop:].copy()
         for row in spec:
             self._push(row)
@@ -52,6 +56,15 @@ class _ChannelSTFT:
                 self.pool *= 2
 
     def finish(self) -> np.ndarray:
+        # Samples hinter dem letzten vollen Fenster: vorher fielen sie weg, bis
+        # zu einem Vorschub je Datei. Sie bekommen ein Fenster, das am Ende
+        # der Aufnahme abschliesst. Mit Nullen aufgefuellt stuende dort ein
+        # Sprung auf null, und der streut ueber das ganze Spektrum - jede hart
+        # geschnittene Datei bekaeme am rechten Rand einen Knackser.
+        if self.davor.size and self.buf.size > self.nfft - self.hop:
+            ende = np.concatenate((self.davor, self.buf))[-self.nfft:]
+            self.buf = self.buf[:0]
+            self._push(np.abs(np.fft.rfft(ende * self.window)).astype(np.float32))
         if self.pending:
             self.cols.append(np.maximum.reduce(self.pending))
             self.pending.clear()
@@ -74,6 +87,11 @@ class Analysis:
     t0: float            # Startzeit im Original
     info: dict
     labels: list
+    # Zeitraster: Spalte k fasst die Fenster zusammen, die bei
+    # k * pool * hop, ..., (k + 1) * pool * hop - hop beginnen
+    samples: int = 0
+    hop: int = 1
+    pool: int = 1
 
 
 def analyse(path: str, p: Params) -> Analysis:
@@ -140,8 +158,11 @@ def analyse(path: str, p: Params) -> Analysis:
     if total == 0:
         raise AudioError(t("err.no_samples", _current_lang()))
 
-    return Analysis([e.finish() for e in engines], sr, total / sr,
-                    float(p.start or 0.0), info, labels)
+    # erst abschliessen, dann das Raster lesen: das letzte Fenster kann die
+    # Verdichtung noch einmal verdoppeln
+    mags = [e.finish() for e in engines]
+    return Analysis(mags, sr, total / sr, float(p.start or 0.0), info, labels,
+                    samples=total, hop=hop, pool=engines[0].pool)
 
 
 def _channel_labels(info: dict, n: int, lang: str = "de") -> list:

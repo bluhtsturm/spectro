@@ -66,6 +66,16 @@ class TestGenauigkeit:
         assert schnell["flutter_pct"] > 0.3
         assert schnell["wow_pct"] < 0.05
 
+    @pytest.mark.parametrize("mod", [5.9, 6.0, 6.1])
+    def test_an_der_grenze_geht_nichts_verloren(self, media, mod):
+        """Zwischen dem letzten Bin des Wow und dem ersten des Flutters lag eine
+        Lücke: 0,10 % bei 6 Hz ergaben zusammen nur 0,07 %."""
+        r = core.wow_flutter(str(moduliert(media, 0.10, mod, traeger=1000.0,
+                                           name=f"wow_grenze_{mod}.flac")))
+        assert r["combined_pct"] == pytest.approx(0.10, abs=0.005)
+        assert np.hypot(r["wow_pct"], r["flutter_pct"]) == pytest.approx(
+            r["combined_pct"], abs=0.001), r
+
 
 class TestDrehzahl:
     def test_sollfrequenz_wird_erkannt(self, media):

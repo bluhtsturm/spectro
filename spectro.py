@@ -146,6 +146,37 @@ def unique_out(outdir: str, path: str, written: set) -> str:
     return cand
 
 
+def gleiche_datei(a: str, b: str) -> bool:
+    """Derselbe Ort auf der Platte - auch ueber relative Pfade und Links."""
+    try:
+        return os.path.samefile(a, b)
+    except OSError:                      # mindestens einen Pfad gibt es noch nicht
+        return os.path.realpath(a) == os.path.realpath(b)
+
+
+def ziele_pruefen(args, ziele: dict, quellen: list) -> None:
+    """Bricht ab, bevor eine Ausgabe eine Eingabe oder ein anderes Ziel trifft.
+
+    "--compare a.flac b.flac --residual a.flac" schrieb das Residual ueber die
+    Aufnahme, "-o" ein Bild und "--csv" eine Tabelle - mit Rueckgabewert 0.
+    """
+    angegeben = [(option, ziel) for option, ziel in ziele.items() if ziel]
+    for i, (option, ziel) in enumerate(angegeben):
+        if any(gleiche_datei(ziel, q) for q in quellen):
+            sys.exit(t("cli.target_is_input", args.lang, option=option, path=ziel))
+        for andere, zweites in angegeben[:i]:
+            if gleiche_datei(ziel, zweites):
+                sys.exit(t("cli.target_twice", args.lang, a=andere, b=option,
+                           path=ziel))
+
+
+def hinweis(args, text: str) -> None:
+    """Meldung neben dem Ergebnis. Mit --json gehoert die Standardausgabe allein
+    dem JSON - eine Zeile dahinter machte es unlesbar."""
+    if not args.quiet:
+        print(text, file=sys.stderr if args.json else sys.stdout)
+
+
 def open_index(args) -> SidecarStore:
     try:
         return SidecarStore(args.index)
@@ -170,8 +201,7 @@ def prune_index(args) -> int:
     if not args.index:
         sys.exit(t("cli.index_needed", args.lang))
     stand = open_index(args).prune(cli_quelle)
-    if not args.quiet:
-        print(t("cli.prune", args.lang, **stand))
+    hinweis(args, t("cli.prune", args.lang, **stand))
     return 0
 
 
@@ -180,8 +210,7 @@ def scan_folder(args, p: Params) -> int:
     root = os.path.abspath(args.scan)
     if not os.path.isdir(root):
         sys.exit(t("cli.not_a_dir", args.lang, path=args.scan))
-    store = open_index(args)
-    kind = f"quickcheck:{int(args.seconds)}:{args.lang}"
+    kind = core.scan_kennung(args.seconds, args.lang)
 
     dateien = []
     for pfad, unter, namen in os.walk(root):
@@ -192,6 +221,8 @@ def scan_folder(args, p: Params) -> int:
             if n.rsplit(".", 1)[-1].lower() in core.AUDIO_EXT:
                 dateien.append(os.path.join(pfad, n))
     dateien.sort()
+    ziele_pruefen(args, {"--csv": args.csv}, dateien)
+    store = open_index(args)
 
     def pruefen(f: str):
         """Eine Datei - laeuft in einem der Arbeits-Threads."""
@@ -270,8 +301,7 @@ def scan_folder(args, p: Params) -> int:
                             if z.get("pattern") else "",
                             v.get("level", "error" if z.get("error") else ""),
                             z.get("error") or v.get("text", "")])
-        if not args.quiet:
-            print(t("cli.csv_written", args.lang, path=args.csv))
+        hinweis(args, t("cli.csv_written", args.lang, path=args.csv))
     return 1 if fehler else 0
 
 
@@ -396,6 +426,9 @@ def main() -> int:
 
     if args.compare:
         a, b = args.compare
+        ziele_pruefen(args, {"-o/--output": None if args.no_image else args.output,
+                             "--residual": args.residual}, [a, b])
+        rc = 0
         panels, stats = core.compare(a, b, p, align=not args.no_align,
                                      show_diff=not args.no_diff)
         out = args.output or os.path.join(args.outdir, t("cli.compare_png", args.lang))
@@ -412,6 +445,7 @@ def main() -> int:
                 stats["null"] = core.null_test(a, b, p)
             except AudioError as e:
                 stats["null"] = {"error": str(e)}
+                rc = 1
 
         if args.residual:
             try:
@@ -419,6 +453,15 @@ def main() -> int:
                     a, b, args.residual, p, gain_db=args.residual_gain)
             except AudioError as e:
                 stats["residual"] = {"error": str(e)}
+                rc = 1
+
+        # Was ausdruecklich verlangt war und fehlt, ist ein Fehler: er gehoert auf
+        # die Fehlerausgabe (auch mit --quiet) und in den Rueckgabewert
+        if not args.json:
+            for name in ("null", "residual"):
+                if "error" in stats.get(name, {}):
+                    print(t(f"cli.{name}_error", args.lang, msg=stats[name]["error"]),
+                          file=sys.stderr)
 
         if args.json:
             print(json.dumps(stats, indent=2, ensure_ascii=False))
@@ -438,23 +481,32 @@ def main() -> int:
                 print(t("cli.null", args.lang, depth=n["residual_db"],
                         corr=n["correlation"], offset=n["offset_ms"]))
                 print(f"   {n['verdict']['text']}")
-            elif n:
-                print(t("cli.null_error", args.lang, msg=n["error"]))
             rs = stats.get("residual")
             if rs and "error" not in rs:
                 print(t("cli.residual", args.lang, path=rs["path"],
                         depth=rs["residual_db"], crest=rs["crest_db"],
                         src=rs["source_crest_db"]))
                 print(f"   {rs['verdict']['text']}")
-            elif rs:
-                print(t("cli.residual_error", args.lang, msg=rs["error"]))
             if not args.no_image:
                 print(out)
-        return 0
+        return rc
 
     if args.output and len(args.files) > 1 and not (args.no_image or args.json):
         # jede Datei ueberschriebe sonst das Bild der vorigen
         sys.exit(t("cli.output_single", args.lang))
+    if not (args.no_image or args.json):
+        ziele_pruefen(args, {"-o/--output": args.output}, args.files)
+
+    def messwert(*zeilen: str) -> None:
+        if not args.quiet:
+            print("\n".join("   " + z for z in zeilen))
+
+    def messfehler(path: str, e: AudioError) -> None:
+        # die uebrigen Messungen laufen weiter
+        if args.quiet:
+            print(t("cli.error_at", args.lang, path=path, msg=e), file=sys.stderr)
+        else:
+            print(f"   {e}")
 
     rc = 0
     written: set = set()
@@ -508,39 +560,39 @@ def main() -> int:
                 try:
                     lf = core.lowfreq_scan(path, p)
                     schluessel = "cli.low" if lf["mains_hz"] else "cli.low_nohum"
-                    print("   " + t(schluessel, args.lang, sub=lf["subsonic_db"],
-                                    rel=lf["subsonic_rel_db"], mains=lf["mains_hz"]))
-                    print(f"   [{lf['verdict']['level']}] {lf['verdict']['text']}")
-                except AudioError as e:       # wie unten: die uebrigen laufen weiter
-                    print(f"   {e}")
+                    messwert(t(schluessel, args.lang, sub=lf["subsonic_db"],
+                               rel=lf["subsonic_rel_db"], mains=lf["mains_hz"]),
+                             f"[{lf['verdict']['level']}] {lf['verdict']['text']}")
+                except AudioError as e:
+                    messfehler(path, e)
             if args.wow:
                 try:
                     wf = core.wow_flutter(path, p, args.nominal)
-                    print("   " + t("cli.wow", args.lang, hz=wf["carrier_hz"],
-                                    wow=wf["wow_pct"], flutter=wf["flutter_pct"],
-                                    mod=wf["dominant_mod_hz"]))
-                    print(f"   [{wf['verdict']['level']}] {wf['verdict']['text']}")
+                    messwert(t("cli.wow", args.lang, hz=wf["carrier_hz"],
+                               wow=wf["wow_pct"], flutter=wf["flutter_pct"],
+                               mod=wf["dominant_mod_hz"]),
+                             f"[{wf['verdict']['level']}] {wf['verdict']['text']}")
                 except AudioError as e:
-                    print(f"   {e}")
+                    messfehler(path, e)
             if args.sweep:
                 try:
                     sw = core.tone_sweep(path, p)
                     for kanal, kurve in sw.get("response", {}).items():
                         werte = "  ".join(f"{k['hz']:.0f}:{k['db']:+.1f}" for k in kurve)
-                        print(f"   {kanal}: {werte}")
-                    print(f"   [{sw['verdict']['level']}] {sw['verdict']['text']}")
+                        messwert(f"{kanal}: {werte}")
+                    messwert(f"[{sw['verdict']['level']}] {sw['verdict']['text']}")
                 except AudioError as e:
-                    print(f"   {e}")
+                    messfehler(path, e)
             if args.clicks:
                 try:
                     ev = core.impulse_scan(path, p)
-                    print("   " + t("cli.impulses", args.lang, count=ev["count"],
-                                    rate=ev["per_minute"], strong=ev["strong_count"]))
+                    messwert(t("cli.impulses", args.lang, count=ev["count"],
+                               rate=ev["per_minute"], strong=ev["strong_count"]))
                     for e in ev["events"][:10]:
-                        print(f"      {int(e['t'])//60}:{e['t']%60:06.3f}  "
-                              f"{e['db']:5.1f} dB  {e['ms']:.1f} ms")
+                        messwert(f"   {int(e['t'])//60}:{e['t']%60:06.3f}  "
+                                 f"{e['db']:5.1f} dB  {e['ms']:.1f} ms")
                 except AudioError as e:
-                    print(f"   {e}")
+                    messfehler(path, e)
         except AudioError as e:
             print(t("cli.error_at", args.lang, path=path, msg=e), file=sys.stderr)
             rc = 1

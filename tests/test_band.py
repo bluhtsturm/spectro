@@ -302,6 +302,50 @@ class TestBandenergie:
         assert baender[-1]["hi"] == sr / 2
 
 
+    @pytest.mark.parametrize("nfft", [1024, 2048, 16384])
+    def test_jeder_bin_zaehlt_im_band_seiner_frequenz(self, nfft):
+        """int(60 / 21,5) zog den Bin bei 43 Hz ins Band ab 60 Hz."""
+        df = SR / nfft
+        for bin_ in (*range(1, 13), nfft // 4, nfft // 2):
+            mag = np.zeros((nfft // 2 + 1, 1), dtype=np.float32)
+            mag[bin_] = 1
+            treffer = [b for b in core.band_energy(mag, SR, nfft) if b["share"] > 0.5]
+            assert len(treffer) == 1, (bin_, treffer)
+            lo, hi = treffer[0]["lo"], treffer[0]["hi"]
+            assert lo <= bin_ * df < hi or bin_ * df == hi == SR / 2, (bin_, lo, hi)
+
+
+class TestStille:
+    """In digitaler Stille liegen alle Bins gleich hoch – das sah wie ein
+    Spektrum bis zur Nyquist-Frequenz aus."""
+
+    def test_keine_bandbreite(self, silence):
+        q = core.quickcheck(str(silence))
+        assert q["cutoff_hz"] is None and q["edge_hz"] is None
+        assert q["verdict"]["level"] == "warn" and "Stille" in q["verdict"]["text"]
+        rep = core.summary(str(silence), core.Params(lang="en"))
+        assert rep["cutoff_hz"] is None and "silence" in rep["verdict"]["text"]
+        # „0 echte Bits, hochgerechnet“ und „alle Samples an Vollaussteuerung“
+        assert not {k for k in rep["loudness"] if "bit_depth" in k or "peak" in k}
+
+    def test_ueberwiegend_stille_datei_behaelt_ihr_urteil(self, tmp_path):
+        """Der Median über die Zeit fiel in die Stille, und ein Transcode mit
+        langer Pause galt als vollbandig."""
+        n = SR * 6
+        X = np.fft.rfft(noise(n))
+        X[np.fft.rfftfreq(n, 1 / SR) > 16000] *= 1e-5
+        x = np.fft.irfft(X)
+        ohne, mit = (core.quickcheck(str(write_pcm(tmp_path / f"{i}.flac", y, SR)))
+                     for i, y in enumerate((x, np.concatenate((x, np.zeros(2 * n))))))
+        assert ohne["pattern"] == mit["pattern"] == "konstant"
+        assert mit["edge_hz"] == pytest.approx(ohne["edge_hz"], abs=50)
+
+    def test_dither_ist_keine_stille(self, tmp_path):
+        x = np.round(np.random.default_rng(1).triangular(-1, 0, 1, SR * 3)) / 2**23
+        pfad = write_pcm(tmp_path / "dither.flac", x, SR, sample_fmt="s32", bits=24)
+        assert core.quickcheck(str(pfad))["pattern"] == "voll"
+
+
 class TestVerlustfreieFormate:
     """ALAC, WavPack und Monkey's Audio müssen wie PCM behandelt werden.
 
@@ -336,7 +380,7 @@ class TestVerlustfreieFormate:
 
 
 class TestMusterVokabular:
-    """Nur drei Einstufungen, und jede sagt etwas aus.
+    """Drei Einstufungen für Aufnahmen und eine für Stille, jede sagt etwas aus.
 
     Das frühere Muster „vereinzelte Kante" entfiel: an 41 Dateien gemessen
     zeigte es nie etwas Echtes an, seit die Ganzdatei entscheidet – einzelne
@@ -346,7 +390,7 @@ class TestMusterVokabular:
 
     @pytest.mark.parametrize("fixture_name,erwartet", [
         ("fullband", "voll"), ("analog_rolloff", "voll"),
-        ("lossy", "konstant"), ("upsampled", "hochgesampelt"),
+        ("lossy", "konstant"), ("upsampled", "hochgesampelt"), ("silence", "stille"),
     ])
     def test_einstufungen(self, request, fixture_name, erwartet):
         pfad = request.getfixturevalue(fixture_name)

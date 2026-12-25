@@ -28,6 +28,9 @@ MESSAGES: dict[str, dict[str, str]] = {
             "Keine harte Bandkante gefunden. Das schließt eine verlustbehaftete "
             "Quelle nicht aus: Encoder mit hoher Bitrate und ohne Tiefpass "
             "hinterlassen keine sichtbare Kante."),
+        "band.silent": (
+            "Digitale Stille im geprüften Ausschnitt – eine Bandbreite lässt "
+            "sich nicht bestimmen."),
         "band.soft": (
             " und fällt darüber weich ab, wie es Bandmaschinen, Schallplatten "
             "und leise Aufnahmen tun"),
@@ -244,6 +247,9 @@ MESSAGES: dict[str, dict[str, str]] = {
         "cli.index_needed": "Fehler: --prune braucht --index",
         "cli.output_single": ("Fehler: -o/--output gilt für eine einzelne Datei – bei "
                               "mehreren das Zielverzeichnis mit -d/--outdir angeben"),
+        "cli.target_is_input": ("Fehler: {option} zeigt auf eine der Eingabedateien und würde "
+                                "sie überschreiben: {path}"),
+        "cli.target_twice": "Fehler: {a} und {b} zeigen auf dieselbe Datei: {path}",
         "cli.index_unusable": "Fehler: Ergebnisablage nicht nutzbar: {msg}",
         "help.description": "Erzeugt Spektrogramme aus Audiodateien (Dekodierung über ffmpeg).",
         "help.meta_file": "DATEI",
@@ -325,6 +331,7 @@ MESSAGES: dict[str, dict[str, str]] = {
         "plot.cutoff": "Bandkante ~{edge}",
         "plot.channels": "{n} Kanäle",
         "pattern.voll": "kein Steilabfall",
+        "pattern.stille": "digitale Stille",
         "pattern.konstant": "konstante Bandkante",
         "pattern.hochgesampelt": "hochgesampelt",
     },
@@ -338,6 +345,9 @@ MESSAGES: dict[str, dict[str, str]] = {
             "No hard band edge found. This does not rule out a lossy source: "
             "encoders running at high bitrates without a lowpass leave no "
             "visible edge."),
+        "band.silent": (
+            "Digital silence in the examined section – no bandwidth can be "
+            "determined."),
         "band.soft": (
             " and rolls off gently above that, the way tape machines, records "
             "and quiet recordings do"),
@@ -540,6 +550,9 @@ MESSAGES: dict[str, dict[str, str]] = {
         "cli.index_needed": "error: --prune needs --index",
         "cli.output_single": ("error: -o/--output takes a single file – for several, "
                               "name the target folder with -d/--outdir"),
+        "cli.target_is_input": ("error: {option} points to one of the input files and would "
+                                "overwrite it: {path}"),
+        "cli.target_twice": "error: {a} and {b} point to the same file: {path}",
         "cli.index_unusable": "error: result index unusable: {msg}",
         "help.description": "Draws spectrograms of audio files (decoding through ffmpeg).",
         "help.meta_file": "FILE",
@@ -621,6 +634,7 @@ MESSAGES: dict[str, dict[str, str]] = {
         "plot.cutoff": "band edge ~{edge}",
         "plot.channels": "{n} channels",
         "pattern.voll": "no steep drop",
+        "pattern.stille": "digital silence",
         "pattern.konstant": "constant band edge",
         "pattern.hochgesampelt": "upsampled",
     },

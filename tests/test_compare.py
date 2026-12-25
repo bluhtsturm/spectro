@@ -1,5 +1,6 @@
 """Vergleich zweier Dateien, Nullprobe und Residual."""
 
+import json
 import os
 
 import numpy as np
@@ -73,6 +74,55 @@ class TestVergleich:
         assert stats["offset_s"] == 0.0
 
 
+class TestZeitraster:
+    """Der Spaltenabstand wurde aus Dauer/Spaltenzahl geschätzt. Bei
+    verschieden langen Dateien kam für jede etwas anderes heraus, und ein
+    identischer Anfang zeigte Unterschiede bis 38 dB."""
+
+    @pytest.fixture(scope="class")
+    def paar(self, tmp_path_factory):
+        ort = tmp_path_factory.mktemp("raster")
+        # Rauschen mit unregelmaessig wechselndem Pegel, alle 0,1 s neu
+        pegel = np.random.default_rng(9).uniform(0.1, 1, 240)
+        x = noise(SR * 24, seed=8) * np.repeat(pegel, SR // 10)
+        kurz = write_pcm(ort / "kurz.flac", x[:SR * 7 + 123], SR)
+        x[SR * 12:] *= 4                      # hinter dem Ende von „kurz“ lauter
+        return str(kurz), str(write_pcm(ort / "lang.flac", x, SR))
+
+    @pytest.mark.parametrize("spalten", [4000, 200])
+    def test_identischer_anfang_zeigt_keine_differenz(self, paar, spalten):
+        for a, b in (paar, paar[::-1]):
+            panels, stats = core.compare(a, b, core.Params(max_cols=spalten))
+            assert stats["offset_s"] == 0
+            assert np.abs(panels[-1].db).max() < 0.01, stats["diff"]
+            assert panels[-1].t1 == pytest.approx(7, abs=0.35)
+
+    def test_versatz_folgt_dem_raster(self, paar, tmp_path):
+        """Ein Versatz von 100 Spalten sind genau 100 Vorschübe. Die laute
+        Stelle liegt nur in einer der Dateien; ihretwegen wurde ein beliebiger
+        kleiner Versatz gemeldet."""
+        x = core._decode_mono(paar[1], SR)
+        spaeter = write_pcm(tmp_path / "s.flac", x[512 * 100:SR * 11], SR)
+        _, stats = core.compare(paar[1], str(spaeter), core.Params())
+        assert stats["offset_s"] == round(100 * 512 / SR, 4)
+        assert stats["diff"]["max_abs_db"] < 0.1
+
+
+class TestDifferenzbild:
+    def test_beide_vorzeichen_bleiben_sichtbar(self):
+        """Deckt eine Bildzeile mehrere Bins ab, zählte das Maximum – jede
+        schmale Stelle, an der A leiser ist, verschwand."""
+        db = np.zeros((4097, 3), dtype=np.float32)
+        db[1000] = [24, -24, 0]
+        db[1001] = [0, 0, 3]
+        freqs = np.linspace(0, SR / 2, 550)
+        diff = render.remap(db, SR, 8192, freqs, vorzeichen=True)
+        assert diff[:, 0].max() == 24 and diff[:, 0].min() == 0
+        np.testing.assert_array_equal(diff[:, 1], -diff[:, 0])
+        assert diff[:, 2].max() == 3
+        assert render.remap(db, SR, 8192, freqs)[:, 1].min() == 0     # Pegelbild: Maximum
+
+
 class TestNullprobe:
     def test_identisch(self, fullband):
         r = core.null_test(str(fullband), str(fullband))
@@ -93,6 +143,41 @@ class TestNullprobe:
     def test_stille_wird_abgewiesen(self, fullband, silence):
         with pytest.raises(core.AudioError, match="still"):
             core.null_test(str(fullband), str(silence))
+
+    def test_vertauschte_kanaele_sind_nicht_identisch(self, tmp_path):
+        """Verglichen wurde die Monosumme, und die ist bei vertauschten Kanälen
+        gleich: −214 dB, „bitgenau“. Das Residual derselben Dateien war so laut
+        wie die Aufnahme."""
+        l, r = noise(2 * SR), noise(2 * SR, 2)
+        a, b = (str(write_pcm(tmp_path / f"{n}.flac", np.c_[x, y], SR, 2))
+                for n, x, y in (("lr", l, r), ("rl", r, l)))
+        null = core.null_test(a, b)
+        rest = core.null_residual(a, b, str(tmp_path / "rest.flac"))
+        assert null["residual_db"] == rest["residual_db"] > -10
+        assert null["offset_samples"] == rest["offset_samples"] == 0
+        assert null["verdict"]["level"] == "warn"
+
+    def test_gegenphasiges_stereo(self, tmp_path):
+        """R = −L: die Summe ist null, darin findet sich kein Versatz."""
+        x = noise(2 * SR)
+        a = str(write_pcm(tmp_path / "a.flac", np.c_[x, -x], SR, 2))
+        b = str(write_pcm(tmp_path / "b.flac", np.c_[x, -x][1000:], SR, 2))
+        for r in (core.null_test(a, b),
+                  core.null_residual(a, b, str(tmp_path / "rest.flac"))):
+            assert r["offset_samples"] == 1000 and r["residual_db"] < -90
+        json.dumps(core.null_test(a, b))               # keine numpy-Typen
+
+    @pytest.mark.parametrize("schnitt", [0, 4 * 8000])
+    def test_stille_mitte(self, tmp_path, schnitt):
+        """Gesucht wird der Versatz in 30 s aus der Mitte. War sie still, kamen
+        −30 s Versatz und Korrelation 0 heraus."""
+        sr = 8000
+        x = np.concatenate((noise(sr), np.zeros(32 * sr), noise(sr, seed=2)))
+        a = str(write_pcm(tmp_path / "a.flac", x, sr))
+        b = str(write_pcm(tmp_path / "b.flac", x[:x.size - schnitt], sr))
+        r = core.null_test(a, b)
+        assert r["offset_samples"] == 0 and r["residual_db"] < -90
+        assert r["verdict"]["level"] == "ok"
 
 
 class TestResidual:

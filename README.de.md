@@ -173,6 +173,12 @@ Wichtige Optionen: `--fft`, `--overlap`, `--window`, `--channels`
 `--scan`, `--index`, `--refresh`, `--prune`, `--jobs`, `--csv`, `--lang`. Hilfe und
 Ausgaben folgen `--lang`; ohne die Angabe entscheidet `LANG_DEFAULT`, sonst Deutsch.
 
+Der Rückgabewert ist 0, wenn alles gelang, und 1, wenn eine Datei nicht lesbar war
+oder eine mit `--null` oder `--residual` verlangte Ausgabe fehlt. Zeigt ein Ziel
+(`-o`, `--residual`, `--csv`) auf eine der Eingabedateien, bricht der Aufruf ab,
+bevor etwas geschrieben wird. Mit `--json` steht auf der Standardausgabe nur das
+JSON, Hinweise gehen auf die Fehlerausgabe.
+
 ## HTTP-API
 
 Alles, was die Oberfläche kann, ist auch direkt ansprechbar – praktisch für
@@ -212,8 +218,9 @@ rechnet keinen Bericht neu. Bilder kommen mit `ETag`; der Browser fragt nach,
 statt ein veraltetes Bild zu behalten.
 
 Das Feld `pattern` in Berichten und Scans trägt feste Kennungen, unabhängig von
-der Sprache: `voll` (kein Steilabfall), `konstant` (konstante Bandkante) und
-`hochgesampelt`. Den lesbaren Text enthält `verdict.text`.
+der Sprache: `voll` (kein Steilabfall), `konstant` (konstante Bandkante),
+`hochgesampelt` und `stille` (digitale Stille, ohne Bandbreite). Den lesbaren
+Text enthält `verdict.text`.
 
 Beispiel – Ordner-Prüfung über die API, nur die Auffälligkeiten:
 
@@ -305,13 +312,13 @@ fünf Minuten 96 kHz Stereo rund 630 MB) und rechnet den Rest blockweise.
 
 ```bash
 pip install -r requirements.txt -r requirements-dev.txt
-pytest                 # 415 Tests, rund 140 Sekunden
-pytest --ignore=tests/test_browser.py   # ohne Browser, rund 95 Sekunden
+pytest                 # 490 Tests, rund 195 Sekunden
+pytest --ignore=tests/test_browser.py   # ohne Browser, rund 130 Sekunden
 ruff check app spectro.py tests
 ```
 
 Die Testsuite erzeugt alle Prüfsignale selbst mit ffmpeg; im Repository liegt
-kein Audiomaterial. 28 der Tests bedienen die Oberfläche in einem echten
+kein Audiomaterial. 36 der Tests bedienen die Oberfläche in einem echten
 Chromium und scheitern bei jedem Konsolen- oder Seitenfehler – sie brauchen
 `playwright install chromium` und überspringen sich, wenn er fehlt.
 

@@ -18,17 +18,6 @@ def to_db(mag: np.ndarray, ref: float) -> np.ndarray:
     return 20 * np.log10(np.maximum(mag, EPS) / max(ref, EPS))
 
 
-def estimate_cutoff(mag: np.ndarray, sr: int, nfft: int, drop_db: float = 50.0):
-    """Hoechste Frequenz, deren Langzeitpegel noch drop_db unter dem Peak liegt."""
-    power = (mag.astype(np.float64) ** 2).mean(axis=1)
-    db = 10 * np.log10(power + EPS)
-    peak = db.max()
-    above = np.nonzero(db > peak - drop_db)[0]
-    if above.size == 0:
-        return None
-    return float(above[-1] * sr / nfft)
-
-
 def _smooth(db: np.ndarray, bins: int) -> np.ndarray:
     """Gleitender Mittelwert; am Rand nur ueber die vorhandenen Werte.
 
@@ -167,6 +156,13 @@ SOURCE_RATES = (44100, 48000, 88200, 96000, 176400, 192000)
 EDGE_HINTS = [(17.5, "hint.low"), (19.5, "hint.mid"), (99.0, "hint.high")]
 
 
+# Groesste Magnitude, bis zu der eine Spalte als digital still gilt, bezogen auf
+# einen vollausgesteuerten Ton (-200 dB). Decodierte Stille ist bei FLAC, MP3,
+# AAC, Vorbis und Opus exakt null; der Dither einer 24-bit-Datei liegt bei
+# -162 dB und zaehlt als Signal.
+STILLE = 1e-10
+
+
 def band_analysis(mag: np.ndarray, sr: int, nfft: int, codec: str = "",
                   blocks: int = 16, lang: str = "de") -> dict:
     """Bandkante und Bandbreite - abschnittsweise, damit sich zeigt, ob die
@@ -178,7 +174,18 @@ def band_analysis(mag: np.ndarray, sr: int, nfft: int, codec: str = "",
     verlustbehafteten Kodierung: in leisen Passagen wirft der Encoder die
     Hoehen weg, in lauten behaelt er sie.
     """
-    P = mag.astype(np.float64) ** 2
+    # Digitale Stille traegt nichts zum Spektrum bei. Sie zaehlte vorher mit:
+    # dort liegt jeder Bin gleich hoch, und eine Datei, die ganz oder zur
+    # Haelfte daraus besteht, galt als vollbandig bis zur Nyquist-Frequenz.
+    klingt = mag.max(axis=0) > STILLE * nfft / 4
+    if not klingt.any():
+        return {
+            "signal_bandwidth_hz": None, "edge_hz": None, "edge_share": 0.0,
+            "edge_spread_hz": 0.0, "edge_drop_db": None, "floor_db": None,
+            "blocks": 0, "blocks_with_edge": 0, "pattern": "stille",
+            "verdict": {"level": "warn", "text": t("band.silent", lang)},
+        }
+    P = (mag if klingt.all() else mag[:, klingt]).astype(np.float64) ** 2
     nyq = sr / 2
     lossless = codec.lower() in LOSSLESS_CODECS
 
@@ -368,17 +375,19 @@ def tonal_peaks(mag: np.ndarray, sr: int, nfft: int, min_hz: float = 5000.0,
 def band_energy(mag: np.ndarray, sr: int, nfft: int) -> list:
     """Mittlere Energie in Oktavbaendern (fuer eine kompakte Kennzahl)."""
     edges = [0, 60, 120, 250, 500, 1000, 2000, 4000, 8000, 16000, sr / 2]
-    df = sr / nfft
+    freqs = np.arange(mag.shape[0]) * (sr / nfft)
     power = (mag.astype(np.float64) ** 2).mean(axis=1)
     total = power.sum() + EPS
     out = []
     for lo, hi in zip(edges[:-1], edges[1:], strict=False):
         if lo >= sr / 2:
             break
-        # Obergrenze exklusiv, damit kein Bin in zwei Baendern zaehlt; das
-        # oberste Band reicht bis einschliesslich Nyquist
-        i0 = int(lo / df)
-        i1 = power.size if hi >= sr / 2 else int(hi / df)
+        # Es zaehlt die Mittenfrequenz des Bins: Untergrenze einschliesslich,
+        # Obergrenze ausschliesslich, damit kein Bin in zwei Baendern liegt;
+        # das oberste Band reicht bis einschliesslich Nyquist. Mit int(lo / df)
+        # landete ein Ton bei 43 Hz im Band 60-120 Hz.
+        i0 = int(np.searchsorted(freqs, lo))
+        i1 = power.size if hi >= sr / 2 else int(np.searchsorted(freqs, hi))
         out.append({"lo": lo, "hi": min(hi, sr / 2),
                     "share": float(power[i0:i1].sum() / total)})
     return out

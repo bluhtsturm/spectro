@@ -171,6 +171,12 @@ Important options: `--fft`, `--overlap`, `--window`, `--channels`
 `--refresh`, `--prune`, `--jobs`, `--csv`, `--sweep`, `--lang`. Help and output follow
 `--lang`; without it `LANG_DEFAULT` decides, otherwise German.
 
+The exit code is 0 when everything worked and 1 when a file could not be read or an
+output requested with `--null` or `--residual` is missing. If a target (`-o`,
+`--residual`, `--csv`) points to one of the input files, the call stops before
+anything is written. With `--json`, standard output carries nothing but the JSON;
+notices go to standard error.
+
 ## HTTP API
 
 Everything the interface can do is reachable directly — useful for scripts and
@@ -209,8 +215,9 @@ report. Images come with an `ETag`; the browser revalidates instead of holding a
 stale picture.
 
 The `pattern` field of reports and scans uses fixed identifiers regardless of the
-language: `voll` (no steep drop), `konstant` (constant band edge) and
-`hochgesampelt` (upsampled). The readable text is in `verdict.text`.
+language: `voll` (no steep drop), `konstant` (constant band edge),
+`hochgesampelt` (upsampled) and `stille` (digital silence, no bandwidth). The
+readable text is in `verdict.text`.
 
 Example — folder check through the API, flagged files only:
 
@@ -298,13 +305,13 @@ of 96 kHz stereo about 630 MB) and computes the rest block by block.
 
 ```bash
 pip install -r requirements.txt -r requirements-dev.txt
-pytest                 # 415 tests, about 140 seconds
-pytest --ignore=tests/test_browser.py   # without a browser, about 95 seconds
+pytest                 # 490 tests, about 195 seconds
+pytest --ignore=tests/test_browser.py   # without a browser, about 130 seconds
 ruff check app spectro.py tests
 ```
 
 The test suite generates every test signal with ffmpeg; no audio ships in the
-repository. 28 of the tests drive the interface in a real Chromium and fail
+repository. 36 of the tests drive the interface in a real Chromium and fail
 on any console or page error – they need `playwright install chromium` and skip
 themselves when it is missing.
 

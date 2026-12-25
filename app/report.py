@@ -7,18 +7,27 @@ zusammen und bleibt die Schnittstelle nach außen.
 from __future__ import annotations
 
 
+import math
+
 from .audio import loudness, probe, stereo_stats
 from .band import band_analysis, band_energy, band_report, cutoff_hz, tonal_peaks
 from .measure import clipping_verdict, dynamics_note, lowfreq_scan
+from .i18n import t
 from .params import AudioError, Params
 from .stft import analyse
 
 
-def summary(path: str, p: Params, with_loudness: bool = True) -> dict:
-    """Kompletter Analysebericht einer Datei (fuer API/CLI --json)."""
+def summary(path: str, p: Params, with_loudness: bool = True,
+            band: dict | None = None) -> dict:
+    """Kompletter Analysebericht einer Datei (fuer API/CLI --json).
+
+    `band` ist ein schon vorhandenes Ergebnis von band_report() fuer denselben
+    Ausschnitt; ohne die Angabe wird es hier gerechnet.
+    """
     a = analyse(path, p)
     mag = a.mags[0]
-    band = band_report(path, p, mag, a.sr, a.info["codec"])
+    if band is None:
+        band = band_report(path, p, mag, a.sr, a.info["codec"])
     rep = {
         "file": a.info,
         "analysed_duration": round(a.duration, 3),
@@ -42,7 +51,7 @@ def summary(path: str, p: Params, with_loudness: bool = True) -> dict:
         if not fmt.startswith(("s16", "s32", "u8", "s64")):
             loud.pop("bit_depth_used", None)
             loud.pop("bit_depth_effective", None)
-        else:
+        elif "bit_depth_effective" in loud:
             loud["bit_depth_container"] = int(
                 a.info.get("bits") or loud.get("bit_depth_effective") or 0) or None
         rep["loudness"] = loud
@@ -58,6 +67,19 @@ def summary(path: str, p: Params, with_loudness: bool = True) -> dict:
         if dyn:
             rep["dynamics"] = dyn
     return rep
+
+
+def scan_kennung(seconds: float, lang: str) -> str:
+    """Name einer Schnellpruefung in der Ergebnisablage.
+
+    Kommandozeile und Oberflaeche teilen ihn sich. Die Dauer steht mit
+    Nachkommastellen darin; frueher zaehlten nur ganze Sekunden, und ein Scan
+    mit 5,9 s bekam das Ergebnis von 5,1 s. Ganze Zahlen bleiben "60".
+    """
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise ValueError(t("http.bad_value", name="seconds"))
+    dauer = f"{seconds:.6f}".rstrip("0").rstrip(".")
+    return f"quickcheck:{dauer}:{lang}"
 
 
 def quickcheck(path: str, seconds: float = 60.0, nfft: int = 4096,
