@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from app import core
-from conftest import CLICK_TIMES
+from conftest import CLICK_TIMES, SR, noise, tone, write_pcm
 
 
 class TestStoerungssuche:
@@ -296,3 +296,87 @@ class TestDynamik:
     def test_ohne_messwerte_keine_aussage(self):
         assert core.dynamics_note({}) is None
         assert core.dynamics_note({"crest_db": 8.0}) is None
+
+
+class TestNiedrigeAbtastraten:
+    """Das Fenster der Störungssuche dauerte unter 44,1 kHz zu lange.
+
+    Jeder Knackser galt damit als zu breit, und der Bericht meldete „keine
+    Störungen“ für eine Aufnahme voller Klicks.
+    """
+
+    @pytest.mark.parametrize("sr", [8000, 11025, 16000, 22050])
+    def test_knackser_werden_gefunden(self, media, sr):
+        n = sr * 8
+        x = noise(n, seed=7) * 0.2 + tone(n, 300, sr=sr, amp=0.15)
+        for t in CLICK_TIMES:
+            i = int(t * sr)
+            x[i:i + 3] += np.array([0.9, -0.75, 0.55], dtype=np.float32)
+        r = core.impulse_scan(str(write_pcm(media / f"klick{sr}.flac", x, sr)))
+        zeiten = [e["t"] for e in r["events"]]
+        for soll in CLICK_TIMES:
+            assert any(abs(t - soll) < 0.05 for t in zeiten), (soll, zeiten)
+
+    @pytest.mark.parametrize("sr", [8000, 11025, 16000, 22050])
+    def test_ohne_knackser_bleibt_es_still(self, media, sr):
+        n = sr * 20
+        x = noise(n, seed=8) * 0.2 + tone(n, 300, sr=sr, amp=0.15)
+        r = core.impulse_scan(str(write_pcm(media / f"still{sr}.flac", x, sr)))
+        assert r["per_minute"] < 10, r["count"]
+        assert r["verdict"]["level"] == "ok"
+
+
+class TestDauertonZwischenDenBins:
+    def test_ton_an_der_rastergrenze(self, media):
+        """Liegt ein Ton genau zwischen zwei Bins, springt seine Spitze.
+
+        An einer Grenze des früheren 25-Hz-Rasters zerfiel er dadurch in zwei
+        Hälften, die beide zu selten waren, um gemeldet zu werden.
+        """
+        df = SR / 4096
+        k = next(k for k in range(1000, 1900)
+                 if round(k * df / 25) != round((k + 1) * df / 25))
+        hz = (k + 0.5) * df
+        n = SR * 12
+        x = noise(n, seed=1) * 0.2 + tone(n, 500) + tone(n, hz, amp=0.0015)
+        p = write_pcm(media / "zwischen.flac", x, SR)
+        a = core.analyse(str(p), core.Params(nfft=4096))
+        toene = core.tonal_peaks(a.mags[0], a.sr, 4096)
+        assert [abs(t["hz"] - hz) < 2 * df for t in toene] == [True], toene
+
+
+class TestUebersteuerungImAusschnitt:
+    def test_rate_gilt_fuer_den_ausschnitt(self, media):
+        """Gezählt wird im Ausschnitt, geteilt wurde durch die ganze Dauer -
+        eine übersteuerte Stelle fiel im Zoom deshalb durch das Raster."""
+        n = SR * 120
+        x = noise(n, seed=59) * 0.5
+        stelle = noise(SR * 10, seed=5) * 6 + tone(SR * 10, 220, amp=0.9)
+        x[SR * 10:SR * 20] = np.clip(stelle, -1, 1)
+        p = write_pcm(media / "stellenweise.flac", x, SR)
+        ausschnitt = core.summary(str(p), core.Params(start=10, duration=10))
+        erwartet = ausschnitt["loudness"]["abs_peak_count"] / (10 / 60)
+        assert ausschnitt["clipping"]["rate_per_min"] == pytest.approx(erwartet, rel=0.01)
+
+
+class TestDekodierung:
+    def test_winzige_startzeit(self, fullband):
+        """Python schreibt 0,00005 als „5e-05“, und das weist ffmpeg ab."""
+        p = core.Params(start=0.00005, duration=2)
+        assert core.analyse(str(fullband), p).duration == pytest.approx(2, abs=0.05)
+        assert core.loudness(str(fullband), 0.00005, 2)["lufs_integrated"] is not None
+
+    def test_datei_kuerzer_als_das_fenster_zeigt_ihren_inhalt(self, media):
+        """Vorher kam ein leeres Spektrum heraus - ein schwarzes Bild."""
+        p = write_pcm(media / "sehr_kurz.flac", tone(1500, 1000), SR)
+        a = core.analyse(str(p), core.Params(nfft=4096))
+        assert a.mags[0].shape[1] == 1
+        spitze = int(a.mags[0][:, 0].argmax()) * SR / 4096
+        assert spitze == pytest.approx(1000, abs=2 * SR / 4096)
+
+    def test_kanalnamen_folgen_der_reihenfolge_von_ffmpeg(self):
+        """Bei 7.1 liefert ffmpeg die hinteren Kanäle vor den seitlichen."""
+        assert core._channel_labels({"channel_layout": "7.1"}, 8) == \
+            ["L", "R", "C", "LFE", "Lb", "Rb", "Ls", "Rs"]
+        # ebenfalls acht Kanäle, aber andere
+        assert "LFE" not in core._channel_labels({"channel_layout": "7.1(wide)"}, 8)

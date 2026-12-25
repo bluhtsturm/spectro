@@ -314,7 +314,11 @@ class TestHoeren:
         seite.page.wait_for_timeout(1500)
         seite.datei_waehlen("lossy", "B")
         seite.warte_auf_bild()
-        seite.page.wait_for_selector("#report .card", timeout=90000)
+        # Der Platzhalter ist selbst eine Karte: erst der fertige Bericht setzt
+        # den Versatz und überschriebe sonst den Wert unten
+        seite.page.wait_for_function(
+            "() => document.querySelectorAll('#report .card').length >= 3",
+            timeout=90000)
         assert seite.page.locator("#abswitch").inner_text() == "Hören: A"
         seite.page.evaluate("() => { state.versatz = 0.5; }")
         seite.page.click("#abswitch")
@@ -351,3 +355,159 @@ class TestUploadFortschritt:
             timeout=60000)
         assert seite.page.evaluate("() => state.root") == "uploads"
         seite.warte_auf_bild()
+
+    def test_dieselbe_datei_ein_zweites_mal(self, seite, fullband):
+        """Ohne geleertes Eingabefeld löst der Browser kein change-Ereignis
+        aus, und ein zweiter Versuch mit derselben Datei tat nichts."""
+        gesendet = []
+        seite.page.on("request", lambda r: gesendet.append(r.url)
+                      if r.method == "POST" and "/api/upload" in r.url else None)
+        for i in (1, 2):
+            with seite.page.expect_response(lambda r: "/api/upload" in r.url,
+                                            timeout=60000):
+                seite.page.set_input_files("#file-input", str(fullband))
+            assert len(gesendet) == i
+            assert seite.page.input_value("#file-input") == ""
+            seite.warte_auf_bild()
+
+
+class TestZusammenspiel:
+    """Fehler, die nur im Zusammenspiel der Oberfläche auftreten."""
+
+    def test_voreinstellung_setzt_die_frequenzgrenzen_zurueck(self, seite):
+        """Nach „Vinyl/Tape“ blieb jede andere Ansicht bei 10 bis 2000 Hz."""
+        seite.page.select_option("#preset", "vinyl")
+        assert seite.page.input_value("#fmax") == "2000"
+        for name in ("mastering", "detail"):
+            seite.page.select_option("#preset", "vinyl")
+            seite.page.select_option("#preset", name)
+            assert seite.page.input_value("#fmin") == ""
+            assert seite.page.input_value("#fmax") == ""
+
+    def test_reiner_frequenzzoom_nennt_die_zeitspanne(self, seite):
+        seite.datei_waehlen("fullband")
+        seite.warte_auf_bild()
+        seite.page.evaluate("() => { state.zoom = { fmin: 1000, fmax: 5000 };"
+                            " updateZoomInfo(); }")
+        text = seite.page.inner_text("#zoominfo")
+        assert "0:08" in text, text                  # die Datei dauert 8 s
+
+    def test_verspaetete_ordnerliste_wird_verworfen(self, seite):
+        """Antwortet der alte Ordner nach dem neuen, stand sein Inhalt unter
+        dem neuen Ordner."""
+        seite.page.evaluate("""() => {
+            const echt = window.fetch;
+            window.fetch = (url, ...rest) => String(url).includes("root=proben")
+              ? new Promise((r) => setTimeout(r, 700)).then(() => echt(url, ...rest))
+              : echt(url, ...rest);
+            state.root = "proben"; browse("");
+            state.root = "uploads"; browse("");
+        }""")
+        seite.page.wait_for_timeout(1500)
+        namen = seite.page.locator("#listing .nm").all_inner_texts()
+        assert not any("lossy" in n for n in namen), namen
+
+    def test_alle_markieren_achtet_den_filter(self, seite):
+        """Mit Filter markierte „alle“ auch die ausgeblendeten Dateien - und
+        löschte sie mit."""
+        seite.page.evaluate("""() => {
+            state.root = "uploads";
+            $("listing").innerHTML = ["eins", "zwei"].map((n) =>
+              `<div class="item file" data-path="${n}.flac"><span class="nm">${n}</span></div>`
+            ).join("");
+            auswahl.clear(); auswahlLeiste();
+        }""")
+        seite.page.fill("#filter", "eins")
+        seite.page.click("#up-all")
+        assert seite.page.evaluate("() => [...auswahl]") == ["eins.flac"]
+        seite.page.evaluate("() => auswahl.clear()")
+
+    def test_scan_treffer_nach_ordnerwechsel(self, seite):
+        """Der Treffer wurde im gerade gewählten statt im geprüften Ordner
+        gesucht."""
+        seite.page.click("#scan")
+        seite.page.wait_for_selector("td.file:has-text('lossy')", timeout=90000)
+        seite.page.select_option("#root", "uploads")
+        seite.page.wait_for_timeout(300)
+        seite.page.click("td.file:has-text('lossy')")
+        assert seite.page.evaluate("() => state.a.root") == "proben"
+        seite.warte_auf_bild()
+
+    def test_sortierung_mit_defekter_datei(self, seite):
+        """-1 als Ersatzwert lässt sich nicht mit Text vergleichen."""
+        reihe = seite.page.evaluate("""() => {
+            scanData = { root: "proben", files: [
+              { name: "a", path: "a", codec: "wav" }, { name: "x", path: "x", error: "defekt" },
+              { name: "b", path: "b", codec: "aac" }, { name: "c", path: "c", codec: "mp3" }] };
+            scanSort = { key: "codec", dir: 1 };
+            drawScan();
+            return [...document.querySelectorAll("#scanout td.file")]
+              .map((td) => decodeURIComponent(td.dataset.path));
+        }""")
+        assert reihe == ["x", "b", "c", "a"]
+
+    def test_permalink_traegt_die_vergleichsoptionen(self, browser, dienst):
+        s = Seite(browser, dienst)
+        try:
+            s.page.evaluate("""() => { $("align").checked = false;
+                $("diff").checked = false; $("diff_range").value = "12"; writeHash(); }""")
+            adresse = s.page.evaluate("() => location.href")
+            neu = browser.new_page()
+            try:
+                neu.goto(adresse, wait_until="networkidle")
+                assert neu.evaluate("() => [$('align').checked, $('diff').checked,"
+                                    " $('diff_range').value]") == [False, False, "12"]
+            finally:
+                neu.close()
+            assert not s.fehler, s.fehler
+        finally:
+            s.schliessen()
+
+    def test_tastenkombinationen_bleiben_beim_browser(self, seite):
+        """Strg+X schaltete A/B um, Enter auf einem Knopf zeichnete zusätzlich."""
+        seite.datei_waehlen("fullband")
+        seite.warte_auf_bild()
+        seite.page.wait_for_selector("#report .card", timeout=90000)
+        seite.page.evaluate("""() => { window.umgeschaltet = window.gezeichnet = 0;
+            switchAB = () => { window.umgeschaltet++; };
+            render = () => { window.gezeichnet++; }; document.activeElement.blur(); }""")
+        seite.page.keyboard.press("Control+x")
+        seite.page.keyboard.press("Control+Enter")
+        assert seite.page.evaluate("() => [umgeschaltet, gezeichnet]") == [0, 0]
+        seite.page.keyboard.press("x")
+        seite.page.keyboard.press("Enter")
+        assert seite.page.evaluate("() => [umgeschaltet, gezeichnet]") == [1, 1]
+        seite.page.evaluate("""() => { window.geklickt = 0;
+            const knopf = document.createElement("button");
+            knopf.onclick = () => { window.geklickt++; };
+            document.body.append(knopf); knopf.focus(); }""")
+        seite.page.keyboard.press("Enter")
+        assert seite.page.evaluate("() => [geklickt, gezeichnet]") == [1, 1]
+
+    def test_erneutes_abspielen_beginnt_am_bildanfang(self, seite):
+        """Nach A/B beginnt die Quelle mitten im Bild; am Ende angekommen,
+        spielte „Abspielen“ nur noch dieses Reststück."""
+        seite.datei_waehlen("fullband")
+        seite.warte_auf_bild()
+        quelle = seite.page.evaluate("""() => {
+            abspielen = () => {};
+            state.abspielBeginn = 5; audio.src = segmentQuelle(5);
+            audio.dispatchEvent(new Event("ended"));
+            playSegment();
+            return [state.abspielBeginn, audio.src === new URL(segmentQuelle(0), location).href];
+        }""")
+        assert quelle == [0, True]
+
+    @pytest.mark.parametrize("korrelation,uebernommen", [(0.1, False), (-0.98, True)])
+    def test_versatz_nur_bei_gemeinsamem_ursprung(self, seite, korrelation, uebernommen):
+        """Bei fremdem Material ist der gefundene Versatz Zufall."""
+        versatz = seite.page.evaluate("""async (r) => {
+            state.a = { root: "proben", path: "a" }; state.b = { root: "proben", path: "b" };
+            state.versatz = 0; state.versatzGenau = false;
+            jget = async () => ({ offset_ms: 500, correlation: r, gain_db: 0,
+              residual_db: -3, residual_peak_db: 0, analysed_seconds: 1, sample_rate: 44100,
+              verdict: { level: "warn", text: "x" } });
+            await runNullTest();
+            return [state.versatz, state.versatzGenau];
+        }""", korrelation)
+        assert versatz == ([0.5, True] if uebernommen else [0, False])

@@ -7,6 +7,7 @@ zusammen und bleibt die Schnittstelle nach außen.
 from __future__ import annotations
 
 import os
+import secrets
 import subprocess
 import tempfile
 from dataclasses import dataclass
@@ -14,7 +15,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from .audio import _decode_mono, _decoder, _decoder_error, probe
-from .band import band_report, estimate_cutoff, to_db
+from .band import band_report, cutoff_hz, estimate_cutoff, to_db
 from .i18n import khz as _khz
 from .i18n import t
 from .params import EPS, AudioError, Params
@@ -193,21 +194,20 @@ def compare(path_a: str, path_b: str, p: Params, align: bool = True,
         "b": {**ib, "cutoff": estimate_cutoff(mb, sr, p.nfft)},
         "offset_s": round(offset, 4),
     }
-    for key, mag_, info_, pfad in (("a", ma, ia, path_a), ("b", mb, ib, path_b)):
+    # das Spektrum aus der Analyse, nicht das auf das gemeinsame Zeitraster
+    # umgerechnete: sonst hinge das Urteil an der Laenge der anderen Datei
+    for key, mag_, info_, pfad in (("a", a.mags[0], ia, path_a),
+                                   ("b", b.mags[0], ib, path_b)):
         band = band_report(pfad, pa, mag_, sr, info_["codec"])
         stats[key]["band"] = band
         stats[key]["verdict"] = band["verdict"]
-        stats[key]["cutoff"] = band["edge_hz"] or band["signal_bandwidth_hz"]
+        stats[key]["cutoff"] = cutoff_hz(band)
 
     # Die Kennzahlen der Differenz entstehen immer, das Bild nur auf Wunsch:
     # so haengen die Kennzahlen nicht davon ab, ob jemand das Differenzbild
     # eingeschaltet hat, und lassen sich fuer beide Faelle gemeinsam cachen.
     n = min(da.shape[1], db_.shape[1])
-    if n >= 2:
-        x, y = da[:, :n], db_[:, :n]
-    else:
-        n = max(da.shape[1], db_.shape[1])
-        x, y = resample_cols(da, n), resample_cols(db_, n)
+    x, y = da[:, :n], db_[:, :n]
     floor = p.db_top - p.db_range
     d = np.maximum(x, floor) - np.maximum(y, floor)
     # Kennzahlen nur im gemeinsam belegten Band - sonst dominiert die
@@ -309,7 +309,9 @@ def null_test(path_a: str, path_b: str, p: Params | None = None,
 
     # Die Korrelation entscheidet zuerst, ob ueberhaupt dasselbe Material
     # vorliegt - erst danach sagt die Nulltiefe etwas ueber den Unterschied.
-    if corr < 0.5:
+    # Der Betrag zaehlt: eine verpolte Kopie korreliert mit -1 und nullt sich
+    # genauso aus, galt vorher aber als "kein gemeinsamer Ursprung".
+    if abs(corr) < 0.5:
         level, text = "warn", t("null.unrelated", p.lang, corr=corr)
     elif depth < -60:
         level, text = "ok", t("null.identical", p.lang)
@@ -319,6 +321,9 @@ def null_test(path_a: str, path_b: str, p: Params | None = None,
         level, text = "warn", t("null.mastering", p.lang, depth=depth)
     else:
         level, text = "warn", t("null.distant", p.lang, depth=depth)
+    verpolt = corr <= -0.5
+    if verpolt:
+        text += t("null.inverted", p.lang)
 
     return {
         "sample_rate": sr,
@@ -326,6 +331,7 @@ def null_test(path_a: str, path_b: str, p: Params | None = None,
         "offset_ms": round(lag / sr * 1000, 3),
         "gain_db": round(float(20 * np.log10(abs(gain) + EPS)), 3),
         "correlation": round(corr, 5),
+        "inverted": verpolt,
         "residual_db": round(float(depth), 2),
         "residual_peak_db": round(float(20 * np.log10(np.abs(resid).max() + EPS)), 2),
         "analysed_seconds": round(m / sr, 2),
@@ -342,9 +348,10 @@ def _write_flac(out_path: str, sr: int, ch: int, blocks) -> None:
     danach als gueltiges Ergebnis ausgeliefert wuerde.
     """
     ziel = os.path.abspath(out_path)
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(ziel),
-                               prefix=os.path.basename(ziel) + ".", suffix=".part")
-    os.close(fd)
+    # Eigener Name statt mkstemp: das legt Dateien mit den Rechten 0600 an, und
+    # das fertige Residual war dann nur fuer den eigenen Benutzer lesbar
+    tmp = f"{ziel}.{secrets.token_hex(6)}.part"
+    os.close(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666))
     cmd = ["ffmpeg", "-v", "error", "-y", "-f", "f32le", "-ar", str(sr),
            "-ac", str(ch), "-i", "-", "-c:a", "flac", "-f", "flac", tmp]
     # Fehlerausgabe in eine Datei statt in eine Pipe, die niemand liest,
@@ -358,7 +365,10 @@ def _write_flac(out_path: str, sr: int, ch: int, blocks) -> None:
             except BrokenPipeError:
                 pass                          # ffmpeg ist ausgestiegen, s. u.
             finally:
-                proc.stdin.close()
+                try:
+                    proc.stdin.close()            # schreibt den Rest des Puffers
+                except BrokenPipeError:
+                    pass
                 proc.wait()
             if proc.returncode != 0:
                 errfile.seek(0)

@@ -92,7 +92,8 @@ keine spektrale Spur. Der Bewertungstext sagt das ausdrücklich.
 
 **Die Regel.** Die Quellrate wird nicht aus der Kante abgeleitet, sondern aus
 dem Punkt, an dem das Spektrum 40 dB unter den Pegel an der Kante gefallen ist.
-Dieser Punkt wird gegen 22,05 / 24 / 44,1 kHz verglichen (± 1,8 kHz).
+Dieser Punkt wird gegen die halbe Abtastrate der üblichen Quellen verglichen
+(22,05 / 24 / 44,1 / 48 / 88,2 / 96 kHz, ± 1,8 kHz).
 
 **Warum.** Die Kante liegt im Übergangsbereich des Filters, also deutlich
 unterhalb der Nyquist-Frequenz der Quelle. Bei 96-kHz-Dateien mit 48-kHz-Quelle
@@ -170,6 +171,13 @@ auf etwa einen je Minute.
 0,5 Sekunden gebildet und linear verbunden. Ein gleitender Median wäre
 sauberer, kostete aber ein Vielfaches an Rechenzeit; die Blockvariante
 verarbeitet eine Fünf-Minuten-Aufnahme in gut zwei Sekunden.
+
+**Niedrige Abtastraten.** Das Fenster hat 256 Samples, bei 44,1 kHz knapp 6 ms.
+Bei 24 kHz und darunter dauert es mehr als 10 ms, und jedes Ereignis gilt als zu
+breit: von fünf gesetzten Impulsen wurde höchstens einer gefunden. Unter
+44,1 kHz wird das Fenster deshalb halbiert, bis es höchstens 6,5 ms dauert, und
+unter 16 kHz beginnt das Hochtonband bei einem Viertel der Abtastrate. Geprüft ist das nur an erzeugten Signalen, nicht
+an echten Aufnahmen.
 
 **Grenze.** Was die Suche findet, ist ein Vorschlag zum Nachhören. Die
 Zeitmarken lassen sich in der Oberfläche anklicken; sie zoomen das Spektrogramm

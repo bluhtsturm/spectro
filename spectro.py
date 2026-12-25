@@ -201,11 +201,12 @@ def scan_folder(args, p: Params) -> int:
             if res is not None:
                 return rel, res, False, None
         try:
+            stand = os.stat(f)           # vor der Messung, siehe SidecarStore.save
             res = core.quickcheck(f, args.seconds, lang=args.lang)
         except Exception as e:           # eine kaputte Datei beendet nicht den Scan
             meldung = str(e).replace(root + "/", "").replace(root, "")
             return rel, None, False, meldung or type(e).__name__
-        store.save(root, rel, Path(f), kind, res)
+        store.save(root, rel, Path(f), kind, res, stand)
         return rel, res, True, None
 
     zeilen, gerechnet, fehler = [], 0, 0
@@ -252,7 +253,8 @@ def scan_folder(args, p: Params) -> int:
 
     if args.csv:
         import csv as _csv
-        with open(args.csv, "w", newline="", encoding="utf-8") as fh:
+        with open(args.csv, "w", newline="", encoding="utf-8",
+                  errors="surrogateescape") as fh:
             w = _csv.writer(fh, delimiter=";")
             w.writerow([t(f"csv.{k}", args.lang) for k in
                         ("file", "path", "codec", "rate", "channels", "bitrate",
@@ -308,8 +310,12 @@ def manage_uploads(args) -> int:
             namen = ", ".join(f.name for f in ziele[:5])
             if len(ziele) > 5:
                 namen += " …"
-            antwort = input(t("cli.up_confirm", args.lang, n=len(ziele), namen=namen)
-                            + " " + t("cli.yes_no", args.lang) + " ")
+            try:
+                antwort = input(t("cli.up_confirm", args.lang, n=len(ziele), namen=namen)
+                                + " " + t("cli.yes_no", args.lang) + " ")
+            except EOFError:                    # keine Eingabe moeglich, z. B. cron
+                print()
+                antwort = ""
             if antwort.strip().lower() not in ("j", "y", "ja", "yes"):
                 return 0
         bytes_ = geloescht = 0
@@ -339,7 +345,31 @@ def manage_uploads(args) -> int:
     return 0
 
 
+def json_report(path: str, p: Params, args) -> dict:
+    """Bericht einer Datei samt der eigens angeforderten Messungen.
+
+    Tiefton steht immer darin. --clicks, --wow und --sweep wurden zusammen mit
+    --json vorher stillschweigend uebergangen.
+    """
+    rep = core.summary(path, p)
+    for gewuenscht, name, messen in (
+            (args.clicks, "clicks", lambda: core.impulse_scan(path, p)),
+            (args.wow, "wowflutter", lambda: core.wow_flutter(path, p, args.nominal)),
+            (args.sweep, "sweep", lambda: core.tone_sweep(path, p))):
+        if gewuenscht:
+            try:
+                rep[name] = messen()
+            except AudioError as e:
+                rep[name] = {"error": str(e)}
+    return rep
+
+
 def main() -> int:
+    # Dateinamen, die kein UTF-8 sind, unveraendert ausgeben: vorher brach der
+    # ganze Scan an der ersten solchen Datei ab
+    for strom in (sys.stdout, sys.stderr):
+        if hasattr(strom, "reconfigure"):
+            strom.reconfigure(errors="surrogateescape")
     sprache = cli_language()
     core.set_language(sprache)
     args = build_parser(sprache).parse_args()
@@ -369,10 +399,14 @@ def main() -> int:
         panels, stats = core.compare(a, b, p, align=not args.no_align,
                                      show_diff=not args.no_diff)
         out = args.output or os.path.join(args.outdir, t("cli.compare_png", args.lang))
-        core.render(panels, p, out,
-                    title=f"{os.path.basename(a)}   ↔   {os.path.basename(b)}",
-                    subtitle=f"FFT {p.nfft} · {p.window} · {p.scale} · "
-                             + t("plot.offset", args.lang, offset=stats["offset_s"]))
+        if not args.no_image:
+            if not args.output:
+                os.makedirs(args.outdir, exist_ok=True)
+            core.render(panels, p, out,
+                        title=args.title
+                        or f"{os.path.basename(a)}   ↔   {os.path.basename(b)}",
+                        subtitle=f"FFT {p.nfft} · {p.window} · {p.scale} · "
+                                 + t("plot.offset", args.lang, offset=stats["offset_s"]))
         if args.null:
             try:
                 stats["null"] = core.null_test(a, b, p)
@@ -414,8 +448,13 @@ def main() -> int:
                 print(f"   {rs['verdict']['text']}")
             elif rs:
                 print(t("cli.residual_error", args.lang, msg=rs["error"]))
-            print(out)
+            if not args.no_image:
+                print(out)
         return 0
+
+    if args.output and len(args.files) > 1 and not (args.no_image or args.json):
+        # jede Datei ueberschriebe sonst das Bild der vorigen
+        sys.exit(t("cli.output_single", args.lang))
 
     rc = 0
     written: set = set()
@@ -430,7 +469,7 @@ def main() -> int:
             continue
         try:
             if args.json:
-                reports.append(core.summary(path, p))
+                reports.append(json_report(path, p, args))
                 continue
 
             a = core.analyse(path, p)
@@ -439,7 +478,7 @@ def main() -> int:
             # Bezugsaufloesung, nicht bei der FFT-Groesse des Bildes
             band = (core.band_report(path, p, a.mags[0], a.sr, a.info["codec"])
                     if args.cutoff else None)
-            cut = (band["edge_hz"] or band["signal_bandwidth_hz"]) if band else None
+            cut = core.cutoff_hz(band) if band else None
             sub = (f"{a.info['codec']} · {a.info['sample_rate']/1000:g} kHz · "
                    + t("plot.channels", args.lang, n=a.info["channels"])
                    + f" · FFT {p.nfft} · {p.window} · {p.scale}")
@@ -466,11 +505,14 @@ def main() -> int:
                     line += f"\n   [{v['level']}] {v['text']}"
                 print(line)
             if args.lowfreq:
-                lf = core.lowfreq_scan(path, p)
-                schluessel = "cli.low" if lf["mains_hz"] else "cli.low_nohum"
-                print("   " + t(schluessel, args.lang, sub=lf["subsonic_db"],
-                                rel=lf["subsonic_rel_db"], mains=lf["mains_hz"]))
-                print(f"   [{lf['verdict']['level']}] {lf['verdict']['text']}")
+                try:
+                    lf = core.lowfreq_scan(path, p)
+                    schluessel = "cli.low" if lf["mains_hz"] else "cli.low_nohum"
+                    print("   " + t(schluessel, args.lang, sub=lf["subsonic_db"],
+                                    rel=lf["subsonic_rel_db"], mains=lf["mains_hz"]))
+                    print(f"   [{lf['verdict']['level']}] {lf['verdict']['text']}")
+                except AudioError as e:       # wie unten: die uebrigen laufen weiter
+                    print(f"   {e}")
             if args.wow:
                 try:
                     wf = core.wow_flutter(path, p, args.nominal)
@@ -490,12 +532,15 @@ def main() -> int:
                 except AudioError as e:
                     print(f"   {e}")
             if args.clicks:
-                ev = core.impulse_scan(path, p)
-                print("   " + t("cli.impulses", args.lang, count=ev["count"],
-                                rate=ev["per_minute"], strong=ev["strong_count"]))
-                for e in ev["events"][:10]:
-                    print(f"      {int(e['t'])//60}:{e['t']%60:06.3f}  "
-                          f"{e['db']:5.1f} dB  {e['ms']:.1f} ms")
+                try:
+                    ev = core.impulse_scan(path, p)
+                    print("   " + t("cli.impulses", args.lang, count=ev["count"],
+                                    rate=ev["per_minute"], strong=ev["strong_count"]))
+                    for e in ev["events"][:10]:
+                        print(f"      {int(e['t'])//60}:{e['t']%60:06.3f}  "
+                              f"{e['db']:5.1f} dB  {e['ms']:.1f} ms")
+                except AudioError as e:
+                    print(f"   {e}")
         except AudioError as e:
             print(t("cli.error_at", args.lang, path=path, msg=e), file=sys.stderr)
             rc = 1

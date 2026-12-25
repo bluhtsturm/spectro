@@ -37,6 +37,7 @@ from .band import (  # noqa: F401
     band_analysis,
     band_energy,
     band_report,
+    cutoff_hz,
     estimate_cutoff,
     signal_bandwidth,
     spectral_edge,

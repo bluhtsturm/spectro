@@ -110,11 +110,19 @@ function params() {
 
 const PRESETS = {
   lossy:     { nfft: 2048, overlap: 0.75, scale: "linear", db_range: 120, cmap: "magma", channels: "mix", fmin: "", fmax: "" },
-  detail:    { nfft: 8192, overlap: 0.875, scale: "linear", db_range: 100, cmap: "inferno", channels: "mix" },
+  detail:    { nfft: 8192, overlap: 0.875, scale: "linear", db_range: 100, cmap: "inferno", channels: "mix", fmin: "", fmax: "" },
   vinyl:     { nfft: 8192, overlap: 0.75, scale: "log", db_range: 90, cmap: "viridis", channels: "mix", fmin: 10, fmax: 2000 },
-  mastering: { nfft: 4096, overlap: 0.75, scale: "log", db_range: 100, cmap: "magma", channels: "side" },
+  mastering: { nfft: 4096, overlap: 0.75, scale: "log", db_range: 100, cmap: "magma", channels: "side", fmin: "", fmax: "" },
   overview:  { nfft: 1024, overlap: 0.5, scale: "linear", db_range: 100, cmap: "magma", channels: "mix", fmin: "", fmax: "" },
 };
+
+// Ein Frequenzzoom überginge sonst die Eingabefelder f min und f max. Ein
+// Zeitausschnitt bleibt; ohne ihn ist gar kein Zoom mehr übrig.
+function frequenzzoomAufheben() {
+  if (!state.zoom) return;
+  state.zoom.fmin = state.zoom.fmax = null;
+  if (state.zoom.start == null) state.zoom = null;
+}
 
 function applyPreset(name) {
   const p = PRESETS[name];
@@ -123,6 +131,7 @@ function applyPreset(name) {
     const el = $(k);
     if (el) el.value = v;
   }
+  frequenzzoomAufheben();
   render();
 }
 
@@ -145,13 +154,19 @@ async function loadConfig() {
   rootSel.value = state.root;
 }
 
+let browseToken = 0;
 async function browse(path = "") {
+  // Nur die letzte Anfrage zählt: antwortet ein langsamer Ordner nach einem
+  // Wechsel, stünde sonst sein Inhalt unter dem neuen Ordner
+  const token = ++browseToken;
   const list = $("listing");
   list.innerHTML = `<div class="hint">${esc(T("sidebar.loading"))}</div>`;
   let data;
   try {
     data = await jget(`/api/browse?root=${encodeURIComponent(state.root)}&path=${encodeURIComponent(path)}`);
+    if (token !== browseToken) return;
   } catch (e) {
+    if (token !== browseToken) return;
     list.innerHTML = `<div class="hint">${esc(T("scan.error", { msg: e.message }))}</div>`;
     return;
   }
@@ -175,7 +190,6 @@ async function browse(path = "") {
   // Markierungen verwerfen, die es nach dem Neuladen nicht mehr gibt
   const vorhanden = new Set(data.files.map((f) => f.path));
   [...auswahl].forEach((p) => { if (!vorhanden.has(p)) auswahl.delete(p); });
-  auswahlLeiste();
   filterList();
   markSelection();
 }
@@ -276,8 +290,11 @@ function auswahlLeiste() {
   const alt = document.getElementById("uploadbar");
   if (alt) alt.remove();
   if (state.root !== "uploads") return;
-  const dateien = [...document.querySelectorAll("#listing .item.file")];
-  if (!dateien.length) return;
+  if (!document.querySelector("#listing .item.file")) return;
+  // Bei gesetztem Filter gilt „alle“ nur für das, was zu sehen ist - sonst
+  // würden auch ausgeblendete Dateien gelöscht
+  const dateien = [...document.querySelectorAll("#listing .item.file")]
+    .filter((el) => el.style.display !== "none");
 
   const leiste = document.createElement("div");
   leiste.id = "uploadbar";
@@ -285,7 +302,8 @@ function auswahlLeiste() {
   const anzahl = auswahl.size;
   leiste.innerHTML = `
     <label class="chk"><input type="checkbox" id="up-all"
-      ${anzahl && anzahl === dateien.length ? "checked" : ""}>
+      ${dateien.length && dateien.every((el) => auswahl.has(el.dataset.path))
+        ? "checked" : ""}>
       <span>${esc(T("uploads.selectAll"))}</span></label>
     <span class="spacer"></span>
     <span>${esc(T("uploads.selected", { n: anzahl }))}</span>
@@ -342,10 +360,11 @@ function filterList() {
     el.style.display = !q || el.querySelector(".nm").textContent.toLowerCase().includes(q)
       ? "" : "none";
   });
+  auswahlLeiste();
 }
 
 function select(slot, entry) {
-  state[slot] = { root: state.root, path: entry.path, name: entry.name };
+  state[slot] = { root: entry.root || state.root, path: entry.path, name: entry.name };
   state.zoom = null;
   state.versatz = 0;
   state.versatzGenau = false;
@@ -482,9 +501,13 @@ async function render() {
 function updateZoomInfo() {
   const z = state.zoom;
   $("reset-zoom").hidden = !z;
+  // Ohne eigene Zeitgrenzen (nur in der Frequenz gezoomt) gilt die Spanne des
+  // Bildes - sonst stand hier „0:00–0:00“
+  const v = state.view || { t0: 0, t1: 0 };
+  const von = z && z.start != null ? z.start : v.t0;
+  const bis = z && z.duration != null ? von + z.duration : v.t1;
   $("zoominfo").textContent = z
-    ? T("msg.zoomRange", { from: fmtTime(z.start || 0),
-                           to: fmtTime((z.start || 0) + (z.duration || 0)) })
+    ? T("msg.zoomRange", { from: fmtTime(von), to: fmtTime(bis) })
       + (z.fmax ? ` · ${fmtHz(z.fmin || 0)}–${fmtHz(z.fmax)}` : "")
     : "";
 }
@@ -654,7 +677,12 @@ audio.addEventListener("timeupdate", () => {
   ph.style.height = (last.y1 - b.y0) * wrap.height + "px";
   $("postime").textContent = fmtTime(b.t0 + gespielt);
 });
-audio.addEventListener("ended", () => { $("play").textContent = T("player.play"); });
+audio.addEventListener("ended", () => {
+  $("play").textContent = T("player.play");
+  // Nach dem Umschalten A/B beginnt die Quelle mitten im Ausschnitt; erneutes
+  // Abspielen soll trotzdem wieder am Bildanfang starten
+  audio.removeAttribute("src");
+});
 
 /* ------------------------------------------------------------- Bericht  */
 async function loadReport(compare) {
@@ -907,11 +935,16 @@ function drawScan() {
     ["pattern", T("scan.col.pattern"), (f) => f.pattern ? patternName(f.pattern) : "–"],
     ["verdict", T("scan.col.verdict"), (f) => f.error ? T("scan.error", { msg: f.error }) : (f.verdict ? f.verdict.text : "–")],
   ];
+  const wert = (f) => scanSort.key === "verdict"
+    ? (f.verdict || {}).level || "z" : f[scanSort.key];
   const rows = [...d.files].sort((a, b) => {
-    const k = scanSort.key;
-    const va = k === "verdict" ? ((a.verdict || {}).level || "z") : (a[k] ?? -1);
-    const vb = k === "verdict" ? ((b.verdict || {}).level || "z") : (b[k] ?? -1);
-    return (va > vb ? 1 : va < vb ? -1 : 0) * scanSort.dir;
+    // Fehlende Werte (defekte Dateien) zuerst, für Text wie für Zahlen: ein
+    // Ersatzwert -1 lässt sich nicht mit Text vergleichen, eine einzige
+    // defekte Datei brachte so die Sortierung nach Codec durcheinander
+    const va = wert(a), vb = wert(b);
+    const r = va == null || vb == null ? (vb == null) - (va == null)
+      : va > vb ? 1 : va < vb ? -1 : 0;
+    return r * scanSort.dir;
   });
 
   const head = cols.map(([k, label]) =>
@@ -951,7 +984,7 @@ function drawScan() {
   $("scanout").querySelectorAll("td.file").forEach((td) => td.onclick = () => {
     const path = decodeURIComponent(td.dataset.path);
     select(state.compare && state.a && !state.b ? "b" : "a",
-           { name: path.split("/").pop(), path });
+           { root: d.root, name: path.split("/").pop(), path });
   });
   $("scan-close").onclick = () => { stopScan(); $("scanout").hidden = true; };
   $("scan-refresh").onclick = () => scanFolder({ refresh: true });
@@ -989,8 +1022,11 @@ async function runNullTest() {
     q.set("a_root", state.a.root); q.set("a", state.a.path);
     q.set("b_root", state.b.root); q.set("b", state.b.path);
     const n = await jget("/api/nulltest?" + q);
-    state.versatz = n.offset_ms / 1000;
-    state.versatzGenau = true;
+    // Ohne gemeinsamen Ursprung ist der gefundene Versatz Zufall
+    if (Math.abs(n.correlation) >= 0.5) {
+      state.versatz = n.offset_ms / 1000;
+      state.versatzGenau = true;
+    }
     const old = document.getElementById("nullcard");
     if (old) old.remove();
     const c = card(T("card.nulltest"), [
@@ -1179,7 +1215,9 @@ async function measureSweep() {
 
 /* ------------------------------------------------------------ Permalink */
 function writeHash() {
-  const o = { ...params(), mode: state.compare ? "cmp" : "one", lang: window.LANG };
+  const o = { ...params(), mode: state.compare ? "cmp" : "one", lang: window.LANG,
+              align: $("align").checked ? "1" : "0", diff: $("diff").checked ? "1" : "0",
+              diff_range: $("diff_range").value };
   if (state.a) { o.ar = state.a.root; o.ap = state.a.path; }
   if (state.b) { o.br = state.b.root; o.bp = state.b.path; }
   location.hash = new URLSearchParams(o).toString();
@@ -1189,7 +1227,8 @@ async function readHash() {
   if (!location.hash.length) return false;
   const q = new URLSearchParams(location.hash.slice(1));
   ["nfft", "overlap", "window", "channels", "scale", "db_range", "cmap", "height",
-   "fmin", "fmax"].forEach((k) => { if (q.get(k) && $(k)) $(k).value = q.get(k); });
+   "fmin", "fmax", "diff_range"].forEach((k) => { if (q.get(k) && $(k)) $(k).value = q.get(k); });
+  ["align", "diff"].forEach((k) => { if (q.get(k)) $(k).checked = q.get(k) === "1"; });
   if (q.get("mode") === "cmp") setMode(true);
   const qs = parseFloat(q.get("start")), qd = parseFloat(q.get("duration"));
   if (Number.isFinite(qs)) {
@@ -1253,7 +1292,7 @@ function initEvents() {
     $(id).addEventListener("change", () => state.a && render());
   });
   ["fmin", "fmax"].forEach((id) => $(id).addEventListener("change", () => {
-    if (state.zoom) { state.zoom.fmin = state.zoom.fmax = null; }
+    frequenzzoomAufheben();
     state.a && render();
   }));
 
@@ -1262,7 +1301,11 @@ function initEvents() {
   drop.addEventListener("click", (e) => {
     if (e.target.id === "pick") { e.preventDefault(); $("file-input").click(); }
   });
-  $("file-input").onchange = (e) => upload(e.target.files);
+  $("file-input").onchange = (e) => {
+    const dateien = [...e.target.files];
+    e.target.value = "";          // sonst löst dieselbe Datei kein zweites Mal aus
+    upload(dateien);
+  };
   ["dragenter", "dragover"].forEach((t) => drop.addEventListener(t, (e) => {
     e.preventDefault(); drop.classList.add("over");
   }));
@@ -1271,11 +1314,13 @@ function initEvents() {
   }));
   drop.addEventListener("drop", (e) => upload(e.dataTransfer.files));
   document.addEventListener("keydown", (e) => {
-    if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT") return;
+    if (["INPUT", "SELECT", "AUDIO"].includes(e.target.tagName)) return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;      // Strg+X ist kein X
     if (e.key === " ") { e.preventDefault(); playSegment(); }
     if (e.key === "x" || e.key === "X") switchAB();
     if (e.key === "Escape" && state.zoom) { state.zoom = null; render(); }
-    if (e.key === "Enter") render();
+    // auf einem Knopf oder Link löst Enter schon dessen eigene Aktion aus
+    if (e.key === "Enter" && !["BUTTON", "A"].includes(e.target.tagName)) render();
   });
   window.addEventListener("resize", () => { $("playhead").hidden = true; });
 }

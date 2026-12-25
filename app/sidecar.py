@@ -24,6 +24,10 @@ from pathlib import Path
 from . import core
 
 SAFE = re.compile(r"[^A-Za-z0-9._-]+")
+# So benennt _slug() seine Dateien. Nur solche fasst die Ablage beim Zaehlen,
+# Leeren und Aufraeumen an: zeigt --index versehentlich auf einen fremden
+# Ordner, bleiben dessen JSON-Dateien unberuehrt.
+EINTRAG = re.compile(r".+\.[0-9a-f]{10}\.json")
 
 # Rueckgabe von quelle() in prune(): dieser Eintrag gehoert einem anderen
 # Werkzeug und bleibt unangetastet.
@@ -33,8 +37,13 @@ FREMD = object()
 def _slug(text: str) -> str:
     """Dateinamenstauglicher Name, der den Ursprung noch erkennen laesst."""
     clean = SAFE.sub("_", text)[-60:].strip("_") or "datei"
-    digest = hashlib.sha1(text.encode("utf-8")).hexdigest()[:10]
-    return f"{clean}.{digest}.json"
+    return f"{clean}.{_pruefsumme(text)}.json"
+
+
+def _pruefsumme(text: str) -> str:
+    # surrogateescape: Dateinamen, die kein UTF-8 sind, kommen von Python mit
+    # Ersatzzeichen, die sich sonst nicht kodieren lassen
+    return hashlib.sha1(text.encode("utf-8", "surrogateescape")).hexdigest()[:10]
 
 
 class SidecarStore:
@@ -69,8 +78,7 @@ class SidecarStore:
         """
         clean = SAFE.sub("_", root)
         if "/" in root or os.sep in root or len(clean) > 80:
-            digest = hashlib.sha1(root.encode("utf-8")).hexdigest()[:10]
-            clean = f"{clean.strip('_')[-60:]}.{digest}"
+            clean = f"{clean.strip('_')[-60:]}.{_pruefsumme(root)}"
         return clean
 
     def path_for(self, root: str, rel: str) -> Path | None:
@@ -88,7 +96,7 @@ class SidecarStore:
         if p is None or not p.exists():
             return None
         try:
-            data = json.loads(p.read_text(encoding="utf-8"))
+            data = json.loads(p.read_text(encoding="utf-8", errors="surrogateescape"))
             st = source.stat()
         except (OSError, ValueError):
             return None
@@ -108,12 +116,19 @@ class SidecarStore:
         return result if isinstance(result, dict) else None
 
     def save(self, root: str, rel: str, source: Path, kind: str,
-             result: dict) -> bool:
+             result: dict, stand: os.stat_result | None = None) -> bool:
+        """Legt ein Ergebnis ab.
+
+        `stand` ist der Zustand der Datei vor der Messung. Ohne ihn zaehlt der
+        jetzige - wurde die Datei waehrenddessen ersetzt, gaelte das alte
+        Ergebnis dann fuer die neue Fassung.
+        """
         p = self.path_for(root, rel)
         if p is None:
             return False
+        tmp = None
         try:
-            st = source.stat()
+            st = stand or source.stat()
             p.parent.mkdir(parents=True, exist_ok=True)
             payload = {
                 "kind": kind,
@@ -124,18 +139,26 @@ class SidecarStore:
             }
             # atomar schreiben, damit ein Abbruch keine halbe Datei hinterlaesst
             fd, tmp = tempfile.mkstemp(dir=str(p.parent), suffix=".tmp")
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape") as fh:
                 json.dump(payload, fh, ensure_ascii=False)
             os.replace(tmp, p)
             return True
         except OSError:
+            if tmp is not None:                 # etwa bei vollem Datentraeger
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
             return False
+
+    def _eintraege(self) -> list[Path]:
+        return [f for f in self.base.rglob("*.json") if EINTRAG.fullmatch(f.name)]
 
     def stats(self) -> dict:
         if not self.enabled:
             return {"enabled": False, "entries": 0, "bytes": 0}
         entries = bytes_ = 0
-        for f in self.base.rglob("*.json"):
+        for f in self._eintraege():
             try:
                 bytes_ += f.stat().st_size
             except OSError:
@@ -148,15 +171,15 @@ class SidecarStore:
         """Loescht alle Eintraege - fuer den Fall, dass neu gemessen werden soll."""
         if not self.enabled:
             return 0
-        n = 0
-        for f in self.base.rglob("*.json"):
+        weg = []
+        for f in self._eintraege():
             try:
                 f.unlink()
-                n += 1
+                weg.append(f)
             except OSError:
                 pass
-        self._leere_ordner_entfernen()
-        return n
+        self._leere_ordner_entfernen(weg)
+        return len(weg)
 
     def prune(self, quelle) -> dict:
         """Entfernt Eintraege, die nie wieder gelten koennen.
@@ -173,10 +196,11 @@ class SidecarStore:
         stand = {"checked": 0, "removed": 0, "kept": 0}
         if not self.enabled:
             return stand
-        for f in self.base.rglob("*.json"):
+        weg = []
+        for f in self._eintraege():
             stand["checked"] += 1
             try:
-                data = json.loads(f.read_text(encoding="utf-8"))
+                data = json.loads(f.read_text(encoding="utf-8", errors="surrogateescape"))
                 datei = quelle(data.get("root"), data.get("path") or "")
                 if datei is FREMD:
                     stand["kept"] += 1
@@ -195,15 +219,17 @@ class SidecarStore:
             try:
                 f.unlink()
                 stand["removed"] += 1
+                weg.append(f)
             except OSError:
                 stand["kept"] += 1
-        self._leere_ordner_entfernen()
+        self._leere_ordner_entfernen(weg)
         return stand
 
-    def _leere_ordner_entfernen(self) -> None:
-        for ordner in sorted((d for d in self.base.rglob("*") if d.is_dir()),
-                             key=lambda d: len(d.parts), reverse=True):
+    def _leere_ordner_entfernen(self, geloescht: list[Path]) -> None:
+        """Entfernt Ordner, die durch das Loeschen dieser Eintraege leer wurden."""
+        ordner = {d for f in geloescht for d in f.parents if self.base in d.parents}
+        for d in sorted(ordner, key=lambda d: len(d.parts), reverse=True):
             try:
-                ordner.rmdir()
+                d.rmdir()
             except OSError:
                 pass                            # nicht leer

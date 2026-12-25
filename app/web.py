@@ -124,7 +124,7 @@ def _load_roots() -> dict:
     erst auf, wenn der Ordner in der Oberflaeche fehlt.
     """
     roots: dict = {}
-    labels: dict = {}
+    labels: dict = {"Uploads": 1}             # vergeben, siehe unten
     raw = os.environ.get("MEDIA_DIRS") or os.environ.get("MEDIA_DIR") or ""
     for i, entry in enumerate([e for e in raw.split(":") if e.strip()]):
         if "=" in entry and not entry.startswith("/"):
@@ -144,7 +144,9 @@ def _load_roots() -> dict:
         if labels[label] > 1:                 # gleiche Beschriftung unterscheidbar machen
             label = f"{label} ({labels[label]})"
         key = re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-") or f"root{i}"
-        while key in roots:
+        # "uploads" gehoert dem Upload-Ordner: ein gleichnamiger Medienordner
+        # wurde sonst weiter unten stillschweigend ersetzt
+        while key in roots or key == "uploads":
             key += "x"
         roots[key] = {"key": key, "label": label, "path": p, "writable": False}
         log.info("Medienordner: %s -> %s", label, p)
@@ -199,16 +201,42 @@ def resolve(root: str, rel: str, must_be_file: bool = True) -> Path:
     if not r:
         raise HTTPException(404, t("http.unknown_root", root=root))
     rel = (rel or "").lstrip("/")
-    target = (r["path"] / rel).resolve()
+    try:
+        target = (r["path"] / rel).resolve()
+    except (ValueError, OSError, RuntimeError):     # Nullbyte, Symlink-Schleife
+        raise HTTPException(404, t("http.not_found")) from None
     try:
         target.relative_to(r["path"])
     except ValueError:
         raise HTTPException(403, t("http.outside")) from None
-    if not target.exists():
+    try:
+        vorhanden, datei = target.exists(), target.is_file()
+    except PermissionError:
+        raise HTTPException(403, t("http.no_permission")) from None
+    except OSError:                                 # etwa ein zu langer Name
+        raise HTTPException(404, t("http.not_found")) from None
+    if not vorhanden:
         raise HTTPException(404, t("http.not_found"))
-    if must_be_file and not target.is_file():
+    if must_be_file and not datei:
         raise HTTPException(400, t("http.not_a_file"))
     return target
+
+
+def benennbar(name: str) -> bool:
+    """Laesst sich der Name in JSON und in einer URL wiedergeben?
+
+    Dateinamen unter Linux sind Bytes. Was kein UTF-8 ist - oft alte Sammlungen
+    in Latin-1 -, kommt mit Ersatzzeichen an, die sich nicht kodieren lassen:
+    eine einzige solche Datei beantwortete den ganzen Ordner und jeden Scan
+    mit Fehler 500.
+    """
+    try:
+        name.encode("utf-8")
+    except UnicodeEncodeError:
+        log.warning("uebersprungen, Name ist kein UTF-8: %s",
+                    name.encode("utf-8", "backslashreplace").decode())
+        return False
+    return True
 
 
 def is_audio(p: Path) -> bool:
@@ -248,7 +276,9 @@ def cache_key(kind: str, files: list, params: dict) -> str:
     ident = []
     for f in files:
         st = f.stat()
-        ident.append([str(f), int(st.st_mtime), st.st_size])
+        # Nanosekunden wie in der Ergebnisablage: eine gleich grosse Fassung
+        # innerhalb derselben Sekunde lieferte sonst das alte Ergebnis
+        ident.append([str(f), st.st_mtime_ns, st.st_size])
     blob = json.dumps([core.ANALYSIS_VERSION, core.RENDER_VERSION, kind, ident, params],
                       sort_keys=True, default=str)
     return hashlib.sha1(blob.encode()).hexdigest()
@@ -258,7 +288,7 @@ def cache_key(kind: str, files: list, params: dict) -> str:
 # sie im Schluessel der Kennzahlen, rechnete jede Aenderung an Farbskala,
 # Bildgroesse oder Differenzbereich den ganzen Vergleich ein zweites Mal.
 DISPLAY_ONLY = frozenset({"cmap", "width", "height", "dpi", "theme", "raw",
-                          "diff_range", "fmin", "fmax"})
+                          "diff_range", "fmin", "fmax", "scale"})
 
 
 # Fuer Messungen an einer einzelnen Datei zaehlt auch der Dynamikbereich
@@ -329,7 +359,7 @@ def cache_put(key: str, data: bytes, boxes: list | None = None) -> Path:
 _letztes_aufraeumen = 0.0
 
 
-def maybe_prune(force: bool = False) -> None:
+def maybe_prune(force: bool = False, behalten: Path | None = None) -> None:
     """Raeumt hoechstens alle 30 s auf - jeder Durchlauf liest den ganzen
     Cache-Ordner. Die Grenze ist damit weich: sie kann fuer einige Sekunden
     um die zuletzt gerechneten Bilder ueberschritten sein."""
@@ -337,7 +367,7 @@ def maybe_prune(force: bool = False) -> None:
     jetzt = time.monotonic()
     if force or jetzt - _letztes_aufraeumen >= 30:
         _letztes_aufraeumen = jetzt
-        prune_cache()
+        prune_cache(behalten)
 
 
 def _cache_entry(f: Path) -> bool:
@@ -376,12 +406,16 @@ def not_modified(request: Request, key: str) -> Response | None:
     return Response(status_code=304, headers=headers)
 
 
-def prune_cache() -> None:
+def prune_cache(behalten: Path | None = None) -> None:
     """Raeumt den Cache nach Gesamtgroesse auf - inklusive der Residual-Dateien.
 
     Zaehlte man nur die PNGs, wuechse der Ordner durch die deutlich groesseren
     FLAC-Residuen unbegrenzt weiter. Zwischendateien, die ein Abbruch liegen
     gelassen hat, verschwinden nach einer Stunde.
+
+    `behalten` ist die Datei, die gleich ausgeliefert wird: ein Residual, das
+    allein schon groesser ist als die Grenze, wurde sonst sofort nach dem
+    Rechnen wieder geloescht, und die Anfrage endete mit Fehler 500.
     """
     limit = CACHE_MAX_MB * 1024 * 1024
     stale = time.time() - 3600
@@ -406,6 +440,8 @@ def prune_cache() -> None:
     for _, f, size in entries:
         if total <= limit:
             break
+        if f == behalten:
+            continue
         total -= size
         f.unlink(missing_ok=True)
         key = f.name.split(".", 1)[0]
@@ -435,14 +471,16 @@ async def basic_auth(request: Request, call_next):
         ok = False
         if hdr.startswith("Basic "):
             try:
-                user, _, pw = base64.b64decode(hdr[6:]).decode().partition(":")
-                ok = (secrets.compare_digest(user, AUTH_USER)
-                      and secrets.compare_digest(pw, AUTH_PASS))
+                # als Bytes vergleichen: compare_digest nimmt Text nur in ASCII,
+                # mit einem Umlaut im Passwort kam deshalb niemand hinein
+                user, _, pw = base64.b64decode(hdr[6:]).partition(b":")
+                ok = (secrets.compare_digest(user, AUTH_USER.encode())
+                      and secrets.compare_digest(pw, AUTH_PASS.encode()))
             except Exception:
                 ok = False
         if not ok:
             return Response(status_code=401, headers={
-                "WWW-Authenticate": 'Basic realm="spectro"'})
+                "WWW-Authenticate": 'Basic realm="spectro", charset="UTF-8"'})
     return await call_next(request)
 
 
@@ -493,7 +531,8 @@ def api_browse(root: str = "uploads", path: str = "", q: str = ""):
 
     needle = q.lower().strip()
     for e in entries:
-        if e.name.startswith(".") or not inside(r["path"], e):
+        if (e.name.startswith(".") or not inside(r["path"], e)
+                or not benennbar(e.name)):
             continue
         rel = str(e.relative_to(r["path"]))
         if e.is_dir():
@@ -561,10 +600,9 @@ def params_from_query(qp, lang: str = DEFAULT_LANG) -> Params:
         if v in (None, ""):
             return default
         try:
-            wert = cast(v)
-        except ValueError:
+            return finite(name, cast(v))
+        except (ValueError, OverflowError):     # Overflow: Ganzzahl mit 400 Stellen
             raise HTTPException(400, t("http.bad_value", name=name)) from None
-        return finite(name, wert)
 
     try:
         return Params(
@@ -768,7 +806,7 @@ async def api_audio(root: str, path: str, start: float = 0.0,
     cmd += ["-i", str(f)]
     if duration:
         cmd += ["-t", f"{max(min(duration, 3600), 0.1):.3f}"]
-    cmd += ["-map", "a:0", "-vn", "-ac", "2", "-b:a", "160k", "-f", "mp3", "-"]
+    cmd += ["-map", "0:a:0", "-vn", "-ac", "2", "-b:a", "160k", "-f", "mp3", "-"]
 
     async def gen():
         # Platz und Prozess erst hier: beginnt die Antwort nie (Abbruch vor
@@ -818,7 +856,7 @@ async def api_residual(request: Request, a_root: str, a: str, b_root: str, b: st
                                         str(out), p, 900.0, gain_db)
             except AudioError as e:
                 raise HTTPException(422, clean_msg(e)) from e
-        await asyncio.to_thread(maybe_prune, True)
+        await asyncio.to_thread(maybe_prune, True, out)
     else:
         os.utime(out, None)
     return FileResponse(out, media_type="audio/flac", filename=name)
@@ -850,7 +888,7 @@ async def api_residual_json(request: Request, a_root: str, a: str,
         await asyncio.to_thread(write_atomic, meta, json.dumps(info).encode())
     except OSError:
         pass
-    await asyncio.to_thread(maybe_prune, True)
+    await asyncio.to_thread(maybe_prune, True, out)
     return info
 
 
@@ -916,7 +954,7 @@ def _scan_setup(root: str, path: str, recursive: int, limit: int,
     limit = max(1, min(limit, 2000))
     seconds = max(5.0, min(finite("seconds", seconds), 600.0))
     files, truncated = audio_files(r["path"], base, bool(recursive), limit)
-    sprache = normalise(lang or DEFAULT_LANG)
+    sprache = normalise(lang)
     return (r, files, seconds, truncated, sprache,
             f"quickcheck:{int(seconds)}:{sprache}")
 
@@ -930,12 +968,14 @@ def audio_files(root_path: Path, base: Path, recursive: bool, limit: int):
     """
     out = []
     for ordner, unter, namen in os.walk(base):
-        unter[:] = sorted(d for d in unter if not d.startswith(".")) if recursive else []
+        unter[:] = sorted(d for d in unter if not d.startswith(".")
+                          and benennbar(d)) if recursive else []
         for name in sorted(namen):
             if name.startswith("."):
                 continue
             f = Path(ordner) / name
-            if not is_audio(f) or not inside(root_path, f) or not f.is_file():
+            if (not is_audio(f) or not inside(root_path, f) or not f.is_file()
+                    or not benennbar(name)):
                 continue
             out.append(f)
             if len(out) > limit:
@@ -952,26 +992,28 @@ async def _scan_one(f: Path, r: dict, root: str, kind: str, seconds: float,
             return {**cached, "path": rel, "cached": True}
     async with _scan_sem():
         try:
+            stand = f.stat()                    # vor der Messung, siehe save()
             res = await asyncio.to_thread(core.quickcheck, str(f),
                                           seconds, 4096, sprache)
         except Exception as e:
             return {"name": f.name, "path": rel, "error": clean_msg(e)[:200],
                     "cached": False}
-    await asyncio.to_thread(SIDECARS.save, root, rel, f, kind, res)
+    await asyncio.to_thread(SIDECARS.save, root, rel, f, kind, res, stand)
     return {**res, "path": rel, "cached": False}
 
 
 @app.get("/api/scan")
-async def api_scan(root: str, path: str = "", recursive: int = 1,
+async def api_scan(request: Request, root: str, path: str = "", recursive: int = 1,
                    limit: int = 300, seconds: float = 60.0, refresh: int = 0,
-                   lang: str = DEFAULT_LANG):
+                   lang: str | None = None):
     """Prueft einen ganzen Ordner auf Bandbreite und Auffaelligkeiten.
 
     Ergebnisse landen in der Sidecar-Ablage; beim naechsten Aufruf werden nur
     geaenderte Dateien neu gerechnet. Mit refresh=1 wird alles neu gemessen.
     """
     r, files, seconds, truncated, sprache, kind = await asyncio.to_thread(
-        _scan_setup, root, path, recursive, limit, seconds, lang)
+        _scan_setup, root, path, recursive, limit, seconds,
+        lang or lang_from(request))
     results = await asyncio.gather(*[
         _scan_one(f, r, root, kind, seconds, sprache, refresh) for f in files])
     gerechnet = sum(1 for x in results if not x.get("cached"))
@@ -987,7 +1029,7 @@ async def api_scan(root: str, path: str = "", recursive: int = 1,
 async def api_scan_stream(request: Request, root: str, path: str = "",
                           recursive: int = 1, limit: int = 2000,
                           seconds: float = 60.0, refresh: int = 0,
-                          lang: str = DEFAULT_LANG):
+                          lang: str | None = None):
     """Derselbe Scan, aber als Ereignisstrom.
 
     Ein Durchlauf ueber tausende Dateien dauert laenger als jeder Reverse Proxy
@@ -996,7 +1038,8 @@ async def api_scan_stream(request: Request, root: str, path: str = "",
     Bricht der Browser ab, endet auch die Verarbeitung.
     """
     r, files, seconds, truncated, sprache, kind = await asyncio.to_thread(
-        _scan_setup, root, path, recursive, limit, seconds, lang)
+        _scan_setup, root, path, recursive, limit, seconds,
+        lang or lang_from(request))
 
     async def ereignisse():
         def paket(art: str, daten: dict) -> bytes:

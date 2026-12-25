@@ -10,6 +10,99 @@ Die Analyseversion (`ANALYSIS_VERSION` in `app/core.py`) wird erhöht, sobald
 sich Messung oder Bewertung ändern. Cache und Ergebnisablage werden dadurch
 ungültig, damit nach einem Update keine alten Bewertungen ausgeliefert werden.
 
+## [Unveröffentlicht]
+
+Die Analyseversion steigt auf 13: Bandbreite, Urteile zu hochgerechneten
+Dateien, Störungssuche und Dauertöne messen jetzt anders. Scan-Ergebnisse und
+Ergebnisablage werden einmal neu gerechnet. `RENDER_VERSION` steigt auf 4.
+
+### Behoben
+
+Messungen und Bewertungen
+
+- Signalbandbreite: lag der Rauschboden einer Datei über etwa −93 dB, wurde
+  sie immer bis zur Nyquist-Frequenz angegeben. Die Glättung füllte am Rand
+  mit Nullen auf, und 0 dB ist Vollpegel
+- Eine 96-kHz-Aufnahme in 192 kHz galt als möglicher Transcode statt als
+  hochgerechnet; dasselbe bei Quellen mit 176,4 und 192 kHz
+- Eine einwandfreie Datei mit einer dumpfen Stelle stand im Scan mit deren
+  Kante statt mit ihrer eigenen Bandbreite
+- Fenster und Spaltenzahl des Bildes verschoben die gemeldete Bandkante, im
+  Vergleich auch die Länge der anderen Datei
+- Störungssuche: bei 8 bis 24 kHz Abtastrate wurden Knackser übersehen, der
+  Bericht meldete „keine Störungen“. Das Fenster dauerte dort zu lange, jedes
+  Ereignis galt als zu breit. Ab 44,1 kHz ändert sich nichts
+- Dauertöne: lag ein Ton zwischen zwei Bins und an einer Grenze des
+  25-Hz-Rasters, zerfiel er in zwei Hälften und wurde nicht gemeldet
+- Tonfolge: nach einem vorangestellten Bezugston fehlte die erste Stufe
+- Nullprobe: eine verpolte Kopie galt als „kein gemeinsamer Ursprung“. Sie wird
+  jetzt erkannt und die Verpolung genannt (neues Feld `inverted`)
+- Übersteuerung: die Rate je Minute bezog sich im Ausschnitt auf die Dauer der
+  ganzen Datei, eine übersteuerte Stelle fiel damit durch
+- Verlustfreie Formate: weitere PCM-Varianten, eine der DSD-Varianten, DST,
+  WMA Lossless und MPEG-4 ALS galten als verlustbehaftet
+- Dateien, die kürzer sind als das FFT-Fenster, ergaben ein leeres Bild und ein
+  Urteil über nichts; im Vergleich brachen sie ab
+- 7.1: die hinteren und seitlichen Kanäle waren vertauscht beschriftet
+- Eine Startzeit unter 0,0001 s wies ffmpeg ab
+
+Bild
+
+- Im Zoom fehlte auf log- und Mel-Achse oft jede Beschriftung; am oberen Ende
+  der linearen Achse stand eine Marke, die darüber lag („20k“ bei 19,6 kHz)
+- Zeitmarken wie „0:60.0“ oder „0:59“ statt „1:00“
+- Dateinamen mit zwei Dollarzeichen wurden als Formel gesetzt oder ergaben
+  Fehler 500
+
+Weboberfläche und API
+
+- Eine einzige Datei, deren Name kein UTF-8 ist, beantwortete den ganzen Ordner
+  und jeden Scan mit Fehler 500. Sie wird jetzt übersprungen und protokolliert
+- Anmeldung: mit einem Umlaut in Name oder Passwort kam niemand hinein
+- Ein Medienordner mit der Beschriftung „Uploads“ wurde stillschweigend durch
+  den Upload-Ordner ersetzt
+- Ein Residual, das größer ist als `CACHE_MAX_MB`, wurde vor dem Ausliefern
+  gelöscht (Fehler 500)
+- Ungültige Pfade und Zahlen mit Hunderten Stellen ergaben Fehler 500
+- Der Bild-Cache erkannte eine gleich große Fassung nicht, die in derselben
+  Sekunde gespeichert wurde
+- Scans ohne `?lang=` antworteten immer in der Voreinstellung statt nach
+  `Accept-Language`
+- Uploads: „alle“ markierte bei gesetztem Filter auch die ausgeblendeten
+  Dateien, und die Sammellöschung entfernte sie mit
+- Voreinstellungen: nach „Vinyl/Tape“ blieben andere Ansichten auf 10 bis
+  2000 Hz begrenzt
+- Ein Treffer im Scan wurde nach einem Ordnerwechsel im falschen Ordner gesucht;
+  eine verspätete Antwort zeigte den Inhalt des vorigen Ordners
+- Scan-Tabelle: eine defekte Datei brachte die Sortierung nach Text durcheinander
+- Permalinks verloren Ausrichtung, Differenzbild und Differenzbereich
+- Dieselbe Datei ließ sich nicht zweimal hintereinander hochladen
+- Wiedergabe: nach dem Umschalten A/B begann erneutes Abspielen mitten im Bild;
+  eine Nullprobe an fremdem Material verstellte den Versatz
+- Strg+X schaltete A/B um, Enter auf einem Knopf zeichnete zusätzlich neu
+- `LOG_LEVEL` war dokumentiert, kam über `docker-compose.yml` aber nie an
+
+Kommandozeile und Ergebnisablage
+
+- `--prune` löschte jede fremde JSON-Datei und jeden leeren Ordner, wenn
+  `--index` auf einen anderen Ordner zeigte. Die Ablage fasst jetzt nur noch
+  ihre eigenen Dateien an
+- Wurde eine Datei während der Messung ersetzt, galt das alte Ergebnis für die
+  neue Fassung
+- `--compare` brach ab, wenn der Zielordner fehlte, und überging `--no-image`
+  und `--title`
+- `--json` überging `--clicks`, `--wow` und `--sweep`; sie stehen jetzt als
+  `clicks`, `wowflutter` und `sweep` im Bericht
+- Scheiterte `--lowfreq` oder `--clicks`, liefen die übrigen Messungen nicht mehr
+- Ein Dateiname, der kein UTF-8 ist, beendete den ganzen Scan
+- `--delete` ohne Eingabemöglichkeit (cron) brach mit einer Fehlerspur ab
+- `--residual` legte Dateien an, die nur der eigene Benutzer lesen konnte
+
+### Geändert
+
+- `-o` mit mehreren Dateien ist ein Fehler: jede überschrieb das Bild der
+  vorigen. Für mehrere Dateien gibt es `-d`
+
 ## [1.1.2] – 25.11.2026
 
 Analyseversion (12) unverändert, die Ergebnisablage der Scans bleibt gültig.

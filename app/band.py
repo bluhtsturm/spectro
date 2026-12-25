@@ -30,9 +30,19 @@ def estimate_cutoff(mag: np.ndarray, sr: int, nfft: int, drop_db: float = 50.0):
 
 
 def _smooth(db: np.ndarray, bins: int) -> np.ndarray:
+    """Gleitender Mittelwert; am Rand nur ueber die vorhandenen Werte.
+
+    np.convolve fuellt am Rand mit Nullen auf. Bei dB-Werten heisst null aber
+    "Vollpegel": die letzten Bins vor der Nyquist-Frequenz wurden so auf die
+    Haelfte ihres Abstands angehoben, und die Signalbandbreite einer Datei mit
+    Rauschboden ueber etwa -93 dB lag immer bei Nyquist.
+    """
+    bins = min(bins, db.size)            # "same" lieferte sonst zu viele Werte
     if bins < 2:
         return db
-    return np.convolve(db, np.ones(bins) / bins, mode="same")
+    fenster = np.ones(bins)
+    anzahl = np.convolve(np.ones(db.size), fenster, mode="same")
+    return np.convolve(db, fenster, mode="same") / anzahl
 
 
 def _window_medians(x: np.ndarray, starts: np.ndarray, ends: np.ndarray) -> np.ndarray:
@@ -126,11 +136,26 @@ NEAR_NYQUIST = 0.94
 # Bandanalyse immer bei dieser Groesse, unabhaengig von der Bildeinstellung.
 REFERENCE_NFFT = 4096
 
+# DTS fehlt mit Absicht: ob ein Strom DTS-HD MA (verlustfrei) oder gewoehnliches
+# DTS enthaelt, sagt der Codec-Name nicht. A-law und mu-law sind verlustbehaftet.
 LOSSLESS_CODECS = {
     "flac", "alac", "wavpack", "ape", "tta", "tak", "shorten", "mlp", "truehd",
-    "pcm_s16le", "pcm_s24le", "pcm_s32le", "pcm_f32le", "pcm_f64le",
-    "pcm_s16be", "pcm_s24be", "pcm_s32be", "dsd_lsbf", "dsd_msbf", "dsd_lsbf_planar",
+    "mp4als", "wmalossless", "ralf",
+    "pcm_s8", "pcm_s8_planar", "pcm_u8",
+    "pcm_s16le", "pcm_s16be", "pcm_s16le_planar", "pcm_s16be_planar",
+    "pcm_u16le", "pcm_u16be",
+    "pcm_s24le", "pcm_s24be", "pcm_s24le_planar", "pcm_u24le", "pcm_u24be",
+    "pcm_s32le", "pcm_s32be", "pcm_s32le_planar", "pcm_u32le", "pcm_u32be",
+    "pcm_s64le", "pcm_s64be",
+    "pcm_f32le", "pcm_f32be", "pcm_f64le", "pcm_f64be",
+    "pcm_bluray", "pcm_dvd", "s302m",
+    "dsd_lsbf", "dsd_msbf", "dsd_lsbf_planar", "dsd_msbf_planar", "dst",
 }
+
+# Abtastraten, aus denen haeufig hochgerechnet wird. Fehlt eine, gilt ihre
+# Bandgrenze als feste Bandbegrenzung - eine 96-kHz-Aufnahme in 192 kHz wurde
+# so als moeglicher Transcode gemeldet.
+SOURCE_RATES = (44100, 48000, 88200, 96000, 176400, 192000)
 
 # Was eine Bandgrenze ueber die Herkunft verraet - und was nicht. An einer
 # Encoder-Leiter aus einer Quelle gemessen (Werte in kHz):
@@ -216,7 +241,7 @@ def band_analysis(mag: np.ndarray, sr: int, nfft: int, codec: str = "",
         out["stopband_hz"] = round(float(stop_hz), 1)
 
         cands = sorted((abs(stop_hz - r / 2), r)
-                       for r in (44100, 48000, 88200) if sr > 1.5 * r)
+                       for r in SOURCE_RATES if sr > 1.5 * r)
         for dist, rate in cands[:1]:
             if dist < 1800:
                 out.update({"pattern": "hochgesampelt", "source_rate_hint": rate,
@@ -291,7 +316,7 @@ def tonal_peaks(mag: np.ndarray, sr: int, nfft: int, min_hz: float = 5000.0,
 
     kw = max(3, int(400 / df)) | 1
     max_width = max(2, int(np.ceil(60 / df)))     # hoechstens ~60 Hz breit
-    seen: dict = {}
+    funde = []                                    # (hz, Prominenz, Pegel, Abschnitt)
     for bi, ix in enumerate(np.array_split(np.arange(P.shape[1]), nb)):
         med = 10 * np.log10(np.median(P[:, ix], axis=1) + 1e-30)
         ref = med.max()
@@ -312,21 +337,29 @@ def tonal_peaks(mag: np.ndarray, sr: int, nfft: int, min_hz: float = 5000.0,
                 r += 1
             if r - l > max_width:
                 continue
-            key = int(round((lo + i) * df / 25))   # 25-Hz-Raster
-            e = seen.setdefault(key, {"hz": [], "prom": [], "lvl": [], "blocks": set()})
-            e["hz"].append((lo + i) * df)
-            e["prom"].append(float(prom[i]))
-            e["lvl"].append(float(seg[i] - ref))
-            e["blocks"].add(bi)
+            funde.append(((lo + i) * df, float(prom[i]), float(seg[i] - ref), bi))
+
+    # Benachbarte Fundstellen gehoeren zum selben Ton. Ein festes 25-Hz-Raster
+    # tat das nicht zuverlaessig: liegt der Ton zwischen zwei Bins, springt die
+    # Spitze von Abschnitt zu Abschnitt, und an einer Rastergrenze zerfiel er
+    # in zwei Haelften, die beide unter min_share blieben.
+    weite = max(25.0, 1.5 * df)
+    funde.sort()
+    gruppen: list = []
+    for fund in funde:
+        if gruppen and fund[0] - gruppen[-1][0][0] <= weite:
+            gruppen[-1].append(fund)
+        else:
+            gruppen.append([fund])
 
     out = []
-    for e in seen.values():
-        share = len(e["blocks"]) / nb
+    for g in gruppen:
+        share = len({fund[3] for fund in g}) / nb
         if share < min_share:
             continue
-        out.append({"hz": round(float(np.median(e["hz"])), 1),
-                    "prominence_db": round(float(np.median(e["prom"])), 1),
-                    "level_db": round(float(np.median(e["lvl"])), 1),
+        out.append({"hz": round(float(np.median([fund[0] for fund in g])), 1),
+                    "prominence_db": round(float(np.median([fund[1] for fund in g])), 1),
+                    "level_db": round(float(np.median([fund[2] for fund in g])), 1),
                     "share": round(share, 2)})
     out.sort(key=lambda d: -d["prominence_db"])
     return out[:limit]
@@ -351,6 +384,17 @@ def band_energy(mag: np.ndarray, sr: int, nfft: int) -> list:
     return out
 
 
+def cutoff_hz(band: dict) -> float | None:
+    """Obere Grenze einer Datei: ihre Bandkante, sonst die Signalbandbreite.
+
+    Ohne Kante im Gesamtspektrum ("voll") zaehlt die Signalbandbreite, auch
+    wenn einzelne Abschnitte eine Kante zeigen: sonst stand eine einwandfreie
+    Datei mit einer dumpfen Stelle im Scan bei 9 kHz ganz oben, und der
+    Vergleich wertete nur bis dorthin aus.
+    """
+    if band["pattern"] == "voll":
+        return band["signal_bandwidth_hz"] or band["edge_hz"]
+    return band["edge_hz"] or band["signal_bandwidth_hz"]
 
 
 def band_report(path: str, p: Params, mag=None, sr: int | None = None,
@@ -364,12 +408,15 @@ def band_report(path: str, p: Params, mag=None, sr: int | None = None,
     """
     lang = lang or p.lang
     # Wiederverwenden nur, wenn das Spektrum genau so entstanden ist wie das
-    # eigene: gleiche Aufloesung, Summe der Kanaele, gleiche Ueberlappung.
-    # Sonst urteilte etwa die Ansicht "links" nur ueber einen Kanal.
-    if (mag is not None and sr and p.nfft == REFERENCE_NFFT
-            and p.channels == "mix" and p.overlap == 0.5):
+    # eigene: gleiche Aufloesung, Summe der Kanaele, gleiche Ueberlappung,
+    # gleiches Fenster, gleiche Verdichtung. Sonst urteilte etwa die Ansicht
+    # "links" nur ueber einen Kanal, und mit einem anderen Fenster verschob
+    # sich die gemeldete Kante um mehr als 200 Hz.
+    bezug = {"nfft": REFERENCE_NFFT, "overlap": 0.5, "channels": "mix",
+             "window": Params.window, "max_cols": Params.max_cols}
+    if (mag is not None and sr
+            and all(getattr(p, k) == v for k, v in bezug.items())):
         return band_analysis(mag, sr, REFERENCE_NFFT, codec, lang=lang)
-    ref = Params(**{**p.as_dict(), "nfft": REFERENCE_NFFT,
-                    "overlap": 0.5, "channels": "mix"})
+    ref = Params(**{**p.as_dict(), **bezug})
     a = analyse(path, ref)
     return band_analysis(a.mags[0], a.sr, REFERENCE_NFFT, a.info["codec"], lang=lang)

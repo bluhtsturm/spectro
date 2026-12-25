@@ -15,7 +15,7 @@ import numpy as np
 from .i18n import normalise, set_current as _set_lang, t
 
 
-ANALYSIS_VERSION = 12
+ANALYSIS_VERSION = 13
 
 def set_language(lang: str) -> str:
     """Setzt die Sprache fuer Meldungen ausserhalb einer Analyse.

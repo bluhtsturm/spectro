@@ -55,6 +55,12 @@ class _ChannelSTFT:
         if self.pending:
             self.cols.append(np.maximum.reduce(self.pending))
             self.pending.clear()
+        if not self.cols and self.buf.size:
+            # Kuerzer als ein Fenster: mit Nullen auffuellen. Vorher kam ein
+            # leeres Spektrum heraus - ein schwarzes Bild und ein Urteil
+            # ("Signalenergie bis Nyquist") ueber gar nichts.
+            self.feed(np.zeros(self.nfft - self.buf.size, dtype=np.float32))
+            return self.finish()
         if not self.cols:
             return np.zeros((self.nfft // 2 + 1, 1), dtype=np.float32)
         return np.array(self.cols, dtype=np.float32).T  # (bins, frames)
@@ -144,8 +150,11 @@ def _channel_labels(info: dict, n: int, lang: str = "de") -> list:
         return [t("ch.left", lang), t("ch.right", lang)]
     if "5.1" in layout and n == 6:
         return ["L", "R", "C", "LFE", "Ls", "Rs"]
-    if "7.1" in layout and n == 8:
-        return ["L", "R", "C", "LFE", "Ls", "Rs", "Lb", "Rb"]
+    # ffmpeg liefert bei 7.1 die hinteren Kanaele vor den seitlichen
+    # (FL FR FC LFE BL BR SL SR). Nur genau dieses Layout: "7.1(wide)" und
+    # "5.1.2" haben ebenfalls acht Kanaele, aber andere.
+    if layout == "7.1" and n == 8:
+        return ["L", "R", "C", "LFE", "Lb", "Rb", "Ls", "Rs"]
     return [t("ch.n", lang, n=i + 1) for i in range(n)]
 
 

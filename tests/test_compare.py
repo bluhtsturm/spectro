@@ -1,9 +1,12 @@
 """Vergleich zweier Dateien, Nullprobe und Residual."""
 
+import os
+
 import numpy as np
 import pytest
 
-from app import core
+from app import core, render
+from conftest import SR, ff, noise, tone, write_pcm
 
 
 class TestVergleich:
@@ -292,3 +295,97 @@ class TestRobustheit:
         a = core.analyse(str(longer), p)
         assert a.mags[0].shape[1] <= 1000        # Pooling verdoppelt maximal
         assert abs(a.duration - 200) < 1
+
+    def test_vergleich_mit_sehr_kurzer_datei(self, media, fullband):
+        """Eine Fassung mit nur einer Spalte endete in einem IndexError."""
+        kurz = write_pcm(media / "kurz_vergleich.flac", tone(1500, 1000), SR)
+        for a, b in ((kurz, fullband), (fullband, kurz)):
+            panels, stats = core.compare(str(a), str(b), core.Params())
+            assert len(panels) == 3
+            assert np.isfinite(stats["diff"]["p90_abs_db"])
+
+    @pytest.mark.parametrize("name", ["Ke$ha - Ti$$e.flac", "x$_{^$y.flac",
+                                      "M\udcfcller.flac"])
+    def test_dateiname_als_beschriftung(self, tmp_path, fullband, name):
+        """Zwei Dollarzeichen galten als Formel, Latin-1 brach den Satz ab."""
+        p = core.Params(nfft=1024)
+        a = core.analyse(str(fullband), p)
+        panels = core.build_panels(a, p)
+        panels[0].label = name
+        ziel = tmp_path / "x.png"
+        assert core.render(panels, p, str(ziel), title=name)
+        assert ziel.stat().st_size > 1000
+
+
+class TestAchsen:
+    def test_kein_strich_ueber_dem_achsenende(self):
+        """Bei fmax 19600 stand am oberen Rand „20k“."""
+        assert max(render.pick_ticks("linear", 0, 19600)) <= 19600
+
+    @pytest.mark.parametrize("scale", ["linear", "log", "mel"])
+    @pytest.mark.parametrize("lo,hi", [(3100, 3900), (100, 160), (20, 22050),
+                                       (0, 384000)])
+    def test_jeder_ausschnitt_ist_beschriftet(self, scale, lo, hi):
+        """Im Zoom lag oft keine der festen Marken im Bild."""
+        striche = render.pick_ticks(scale, lo, hi)
+        assert 3 <= len(striche) <= 18, striche
+        assert all(lo <= f <= hi for f in striche)
+        assert striche == sorted(set(striche))
+
+    @pytest.mark.parametrize("wert,spanne,erwartet", [
+        (59.9999999, 100, "1:00"), (59.99999, 10, "1:00.0"),
+        (119.9999, 1, "2:00.000"), (3599.9999999, None, "1:00:00"),
+        (75.0, 100, "1:15"), (75.25, 1, "1:15.250"),
+    ])
+    def test_zeit_wird_vor_dem_zerlegen_gerundet(self, wert, spanne, erwartet):
+        assert render._fmt_time(wert, spanne) == erwartet
+
+
+class TestVerpolung:
+    def test_verpolte_kopie_ist_dasselbe_material(self, media, fullband):
+        """Sie korreliert mit −1 und galt als „kein gemeinsamer Ursprung“."""
+        p = media / "verpolt.flac"
+        ff(["-i", str(fullband), "-af", "volume=-1", str(p)])
+        r = core.null_test(str(fullband), str(p))
+        assert r["inverted"] is True
+        assert r["correlation"] < -0.99
+        assert r["residual_db"] < -60
+        assert r["verdict"]["level"] == "ok"
+        assert "verpolt" in r["verdict"]["text"]
+
+    def test_gleiche_polaritaet_wird_nicht_bemerkt(self, fullband, unrelated):
+        for b in (fullband, unrelated):
+            r = core.null_test(str(fullband), str(b))
+            assert r["inverted"] is False
+            assert "verpolt" not in r["verdict"]["text"]
+
+
+class TestUrteilImVergleich:
+    def test_haengt_nicht_an_der_anderen_datei(self, media, longer):
+        """Bewertet wurde das auf das gemeinsame Zeitraster umgerechnete
+        Spektrum, damit hing das Urteil an der Länge der anderen Datei."""
+        x = noise(SR * 20, seed=4) * 2
+        s = slice(SR * 3, SR * 9)                    # sechs Sekunden dumpf
+        spektrum = np.fft.rfft(x[s])
+        spektrum[np.fft.rfftfreq(SR * 6, 1 / SR) > 15000] *= 1e-4
+        x[s] = np.fft.irfft(spektrum)
+        kurz = write_pcm(media / "teils_dumpf_kurz.flac", x, SR)
+        p = core.Params(nfft=core.REFERENCE_NFFT, overlap=0.5)
+        allein = core.band_report(str(kurz), p)
+        assert allein["blocks_with_edge"] > 0
+        _, stats = core.compare(str(kurz), str(longer), p, align=False)
+        assert stats["a"]["band"] == allein
+
+
+class TestResidualRechte:
+    @pytest.mark.skipif(os.name != "posix", reason="nur mit Unix-Rechten")
+    def test_datei_folgt_der_umask(self, tmp_path, clicks, declicked):
+        """mkstemp legt mit 0600 an, das Residual war nur für den Dienst lesbar."""
+        ziel = tmp_path / "r.flac"
+        alt = os.umask(0o022)
+        try:
+            core.null_residual(str(clicks), str(declicked), str(ziel))
+        finally:
+            os.umask(alt)
+        assert ziel.stat().st_mode & 0o777 == 0o644
+        assert [f.name for f in tmp_path.iterdir()] == ["r.flac"]

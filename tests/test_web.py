@@ -6,7 +6,9 @@ Betreiber freigegeben hat, und darf unter keinen Umständen darüber hinaus.
 
 import importlib
 import json
+import os
 import shutil
+import sys
 
 import pytest
 from fastapi.testclient import TestClient
@@ -671,6 +673,104 @@ class TestUploadVerwaltung:
         assert d["count"] == 0 and d["deleted"] == []
 
 
+class TestUngewoehnlichePfade:
+    """Eingaben, die vorher als Fehler 500 endeten."""
+
+    @pytest.mark.parametrize("pfad", ["\0", "a\0b.flac", "x" * 400])
+    def test_unmoegliche_namen_ergeben_404(self, client, pfad):
+        for weg in ("/api/browse", "/api/report"):
+            assert client.get(weg, params={"root": "musik",
+                                           "path": pfad}).status_code == 404
+
+    @pytest.mark.parametrize("name", ["dpi", "max_cols"])
+    def test_riesige_zahlen_ergeben_400(self, client, name):
+        """Eine Ganzzahl mit 400 Stellen passt in keinen Fließkommawert."""
+        r = client.get("/api/spectrogram.png", params={
+            "root": "musik", "path": "Alben/fullband.flac", name: "9" * 400})
+        assert r.status_code == 400
+
+    def test_dollarzeichen_im_dateinamen(self, client, app_env, fullband):
+        name = "x$_{^$y.flac"                        # als Formel ungültig
+        ziel = app_env[2] / "medien" / name
+        shutil.copy(fullband, ziel)
+        try:
+            r = client.get("/api/spectrogram.png", params={"root": "musik", "path": name})
+            assert r.status_code == 200, r.text
+        finally:
+            ziel.unlink()
+
+    @pytest.mark.skipif(sys.platform != "linux", reason="Dateinamen als Bytes")
+    def test_name_ohne_utf8_verdirbt_nicht_den_ordner(self, client, app_env, fullband):
+        """Eine Latin-1-Datei beantwortete Liste und Scan mit Fehler 500."""
+        ordner = app_env[2] / "medien" / "Latin"
+        ordner.mkdir()
+        try:
+            shutil.copy(fullband, os.fsencode(ordner) + b"/M\xfcller.flac")
+            shutil.copy(fullband, ordner / "ok.flac")
+            q = {"root": "musik", "path": "Latin"}
+            r = client.get("/api/browse", params=q)
+            assert [f["name"] for f in r.json()["files"]] == ["ok.flac"]
+            r = client.get("/api/scan", params={**q, "seconds": 5})
+            assert [f["name"] for f in r.json()["files"]] == ["ok.flac"]
+        finally:
+            shutil.rmtree(ordner)
+
+
+class TestMedienordnerNamensUploads:
+    def test_wird_nicht_ersetzt(self, app_env, tmp_path, monkeypatch):
+        _, web, _ = app_env
+        (tmp_path / "eigene").mkdir()
+        monkeypatch.setenv("MEDIA_DIRS", f"Uploads={tmp_path / 'eigene'}")
+        wurzeln = web._load_roots()
+        assert wurzeln["uploads"]["path"] == web.UPLOAD_DIR.resolve()
+        eigene = [r for r in wurzeln.values() if r["path"] == tmp_path / "eigene"]
+        assert len(eigene) == 1 and eigene[0]["writable"] is False
+        assert len({r["label"] for r in wurzeln.values()}) == len(wurzeln)
+
+
+class TestCacheGrenzfaelle:
+    def test_residual_groesser_als_die_grenze(self, client, app_env, monkeypatch):
+        """Das eben gerechnete Residual wurde vor dem Ausliefern gelöscht."""
+        _, web, _ = app_env
+        monkeypatch.setattr(web, "CACHE_MAX_MB", 0.05)
+        r = client.get("/api/residual", params={
+            "a_root": "musik", "a": "Alben/fullband.flac",
+            "b_root": "musik", "b": "Alben/clicks.flac", "gain_db": 12})
+        assert r.status_code == 200
+        assert len(r.content) > 0.05 * 2**20
+
+    def test_gleiche_groesse_in_derselben_sekunde(self, app_env, tmp_path):
+        _, web, _ = app_env
+        f = tmp_path / "a.flac"
+        f.write_bytes(b"1234")
+        schluessel = []
+        for ns in (10**18, 10**18 + 5 * 10**8):
+            os.utime(f, ns=(ns, ns))
+            schluessel.append(web.cache_key("x", [f], {}))
+        assert schluessel[0] != schluessel[1]
+
+    def test_frequenzskala_rechnet_den_bericht_nicht_neu(self, client, app_env):
+        q = {"root": "musik", "path": "Alben/fullband.flac"}
+        erst = client.get("/api/report", params=q).json()
+        ablage = list((app_env[2] / "cache").glob("*.result.json"))
+        assert client.get("/api/report", params={**q, "scale": "log"}).json() == erst
+        assert len(list((app_env[2] / "cache").glob("*.result.json"))) == len(ablage)
+
+
+class TestScanSprache:
+    @pytest.mark.parametrize("weg", ["/api/scan", "/api/scan/stream"])
+    def test_accept_language_gilt_auch_im_scan(self, client, weg):
+        """Ohne ?lang= kamen die Bewertungen immer auf Deutsch."""
+        q = {"root": "musik", "path": "Alben", "seconds": 5}
+        text = {sprache: client.get(weg, params=q, headers={
+            "Accept-Language": sprache}).text for sprache in ("de", "en")}
+        assert "Signalenergie" in text["de"]
+        assert "Signalenergie" not in text["en"]
+        # ein ausdrückliches ?lang= hat Vorrang
+        assert "Signalenergie" in client.get(weg, params={**q, "lang": "de"}, headers={
+            "Accept-Language": "en"}).text
+
+
 class TestAblageOrt:
     """Die Ablage weicht aus, statt sich abzuschalten."""
 
@@ -728,3 +828,19 @@ class TestAnmeldung:
         finally:
             monkeypatch.setenv("AUTH_PASS", "")
             importlib.reload(web)
+
+    def test_umlaute_in_den_zugangsdaten(self, app_env, monkeypatch):
+        """compare_digest nimmt Text nur in ASCII: niemand kam hinein."""
+        import base64
+        client, web, _ = app_env
+        monkeypatch.setattr(web, "AUTH_ENABLED", True)
+        monkeypatch.setattr(web, "AUTH_USER", "jörg")
+        monkeypatch.setattr(web, "AUTH_PASS", "grün")
+
+        def anmelden(text):
+            kopf = base64.b64encode(text.encode()).decode()
+            return client.get("/api/config", headers={"Authorization": f"Basic {kopf}"})
+        assert anmelden("jörg:grün").status_code == 200
+        falsch = anmelden("jörg:grun")
+        assert falsch.status_code == 401
+        assert 'charset="UTF-8"' in falsch.headers["www-authenticate"]

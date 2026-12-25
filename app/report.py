@@ -8,7 +8,7 @@ from __future__ import annotations
 
 
 from .audio import loudness, probe, stereo_stats
-from .band import band_analysis, band_energy, band_report, tonal_peaks
+from .band import band_analysis, band_energy, band_report, cutoff_hz, tonal_peaks
 from .measure import clipping_verdict, dynamics_note, lowfreq_scan
 from .params import AudioError, Params
 from .stft import analyse
@@ -23,7 +23,7 @@ def summary(path: str, p: Params, with_loudness: bool = True) -> dict:
         "file": a.info,
         "analysed_duration": round(a.duration, 3),
         "columns": int(mag.shape[1]),
-        "cutoff_hz": band["edge_hz"] or band["signal_bandwidth_hz"],
+        "cutoff_hz": cutoff_hz(band),
         "band": band,
         "tones": tonal_peaks(mag, a.sr, p.nfft),
         "verdict": band["verdict"],
@@ -49,7 +49,9 @@ def summary(path: str, p: Params, with_loudness: bool = True) -> dict:
         st = stereo_stats(path, p)
         if st:
             rep["stereo"] = st
-        clip = clipping_verdict(loud, a.info.get("duration") or a.duration, p.lang)
+        # Gezaehlt wurde nur im analysierten Ausschnitt - die Rate gehoert auf
+        # dessen Laenge bezogen, nicht auf die der ganzen Datei
+        clip = clipping_verdict(loud, a.duration, p.lang)
         if clip:
             rep["clipping"] = clip
         dyn = dynamics_note(loud, p.lang)
@@ -77,7 +79,7 @@ def quickcheck(path: str, seconds: float = 60.0, nfft: int = 4096,
         "sample_rate": info["sample_rate"], "channels": info["channels"],
         "bit_rate": info["bit_rate"], "duration": info["duration"],
         "size": info["size"],
-        "cutoff_hz": band["edge_hz"] or band["signal_bandwidth_hz"],
+        "cutoff_hz": cutoff_hz(band),
         "edge_hz": band["edge_hz"], "pattern": band["pattern"],
         "verdict": band["verdict"],
     }

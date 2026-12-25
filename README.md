@@ -143,6 +143,7 @@ The command line tool shares the analysis core:
 ```bash
 ./spectro.py album.flac                        # spectrogram as PNG
 ./spectro.py --cutoff --json */*.flac          # analysis report as JSON
+./spectro.py --json --clicks --wow record.flac # with impulse scan and speed stability
 ./spectro.py -s log --fft 8192 -c all live.wav # log scale, channels separately
 ./spectro.py --compare original.flac rip.m4a -o comparison.png
 ./spectro.py --compare a.flac b.flac --null --json
@@ -297,13 +298,13 @@ of 96 kHz stereo about 630 MB) and computes the rest block by block.
 
 ```bash
 pip install -r requirements.txt -r requirements-dev.txt
-pytest                 # 312 tests, about 110 seconds
-pytest --ignore=tests/test_browser.py   # without a browser, about 80 seconds
+pytest                 # 414 tests, about 140 seconds
+pytest --ignore=tests/test_browser.py   # without a browser, about 95 seconds
 ruff check app spectro.py tests
 ```
 
 The test suite generates every test signal with ffmpeg; no audio ships in the
-repository. Fifteen of the tests drive the interface in a real Chromium and fail
+repository. 28 of the tests drive the interface in a real Chromium and fail
 on any console or page error – they need `playwright install chromium` and skip
 themselves when it is missing.
 

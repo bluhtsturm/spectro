@@ -10,6 +10,96 @@ The analysis version (`ANALYSIS_VERSION` in `app/core.py`) goes up whenever a
 measurement or a verdict changes. That invalidates cache and result index, so
 that no stale verdicts are served after an update.
 
+## [Unreleased]
+
+The analysis version goes up to 13: bandwidth, verdicts on upsampled files,
+the impulse scan and steady tones now measure differently. Scan results and the
+result index are recomputed once. `RENDER_VERSION` goes up to 4.
+
+### Fixed
+
+Measurements and verdicts
+
+- Signal bandwidth: with a noise floor above about −93 dB it was always given as
+  the Nyquist frequency. The smoothing padded the edge with zeros, and 0 dB is
+  full level
+- A 96 kHz recording in 192 kHz was reported as a possible transcode instead of
+  as upsampled; the same went for sources at 176.4 and 192 kHz
+- A flawless file with one dull passage was listed in the scan with the edge of
+  that passage instead of its own bandwidth
+- The window and column count of the image shifted the reported band edge, and
+  in a comparison so did the length of the other file
+- Impulse scan: at sample rates from 8 to 24 kHz clicks were missed and the
+  report said there were none. The window lasted too long there, so every event
+  counted as too wide. Nothing changes from 44.1 kHz upwards
+- Steady tones: a tone between two bins and on a boundary of the 25 Hz raster
+  fell into two halves and was not reported
+- Tone sequence: after a leading reference tone the first step was missing
+- Null test: a copy with inverted polarity counted as “no common origin”. It is
+  now recognised and the inversion is mentioned (new field `inverted`)
+- Clipping: in a section, the rate per minute was based on the duration of the
+  whole file, so a clipped passage slipped through
+- Lossless formats: further PCM variants, one of the DSD variants, DST, WMA
+  Lossless and MPEG-4 ALS counted as lossy
+- Files shorter than the FFT window gave an empty image and a verdict about
+  nothing; in a comparison they failed
+- 7.1: the back and side channels were labelled the wrong way round
+- ffmpeg rejected a start time below 0.0001 s
+
+Image
+
+- When zoomed, the log and mel axes often had no labels at all; the linear axis
+  showed a mark at its upper end that lay beyond it (“20k” at 19.6 kHz)
+- Time marks such as “0:60.0” or “0:59” instead of “1:00”
+- File names with two dollar signs were typeset as a formula or gave error 500
+
+Web interface and API
+
+- A single file whose name is not UTF-8 answered the whole folder and every scan
+  with error 500. It is now skipped and logged
+- Login: with an umlaut in the user name or password nobody got in
+- A media folder labelled “Uploads” was silently replaced by the upload folder
+- A residual larger than `CACHE_MAX_MB` was deleted before it was delivered
+  (error 500)
+- Invalid paths and numbers with hundreds of digits gave error 500
+- The image cache did not notice a version of the same size saved within the
+  same second
+- Scans without `?lang=` always answered in the default language instead of
+  following `Accept-Language`
+- Uploads: with a filter set, “all” also selected the hidden files, and deleting
+  the selection removed them too
+- Presets: after “Vinyl/tape” other views stayed limited to 10 to 2000 Hz
+- After changing folders, a scan hit was looked up in the wrong folder; a late
+  answer showed the contents of the previous folder
+- Scan table: a broken file upset the sorting of text columns
+- Permalinks lost alignment, difference image and difference range
+- The same file could not be uploaded twice in a row
+- Playback: after switching A/B, playing again started in the middle of the
+  image; a null test on unrelated material changed the offset
+- Ctrl+X switched A/B, Enter on a button also triggered a redraw
+- `LOG_LEVEL` was documented but never passed on by `docker-compose.yml`
+
+Command line and result index
+
+- `--prune` deleted every foreign JSON file and every empty folder when
+  `--index` pointed at some other folder. The index now only touches its own
+  files
+- If a file was replaced while being measured, the old result was kept for the
+  new version
+- `--compare` failed when the target folder was missing, and ignored
+  `--no-image` and `--title`
+- `--json` ignored `--clicks`, `--wow` and `--sweep`; they are now part of the
+  report as `clicks`, `wowflutter` and `sweep`
+- When `--lowfreq` or `--clicks` failed, the remaining measurements did not run
+- A file name that is not UTF-8 ended the whole scan
+- `--delete` without any way to answer (cron) ended in a traceback
+- `--residual` created files only the current user could read
+
+### Changed
+
+- `-o` with several files is an error: each one overwrote the image of the
+  previous one. Use `-d` for several files
+
 ## [1.1.2] – 2026-11-25
 
 Analysis version (12) unchanged, the scan result index stays valid.

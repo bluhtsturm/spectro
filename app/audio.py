@@ -68,6 +68,11 @@ def probe(path: str) -> dict:
     }
 
 
+def _sekunden(wert) -> str:
+    """Zeitangabe fuer ffmpeg - ohne Exponent: "5e-05" weist es ab."""
+    return f"{float(wert):.6f}"
+
+
 def _decoder(path: str, sr: int, channels: int, start, duration) -> subprocess.Popen:
     """Startet ffmpeg, das rohe float32-Samples auf stdout schreibt.
 
@@ -78,11 +83,11 @@ def _decoder(path: str, sr: int, channels: int, start, duration) -> subprocess.P
     """
     cmd = ["ffmpeg", "-v", "error", "-nostdin"]
     if start:
-        cmd += ["-ss", f"{float(start)}"]
+        cmd += ["-ss", _sekunden(start)]
     cmd += ["-i", path]
     if duration:
-        cmd += ["-t", f"{float(duration)}"]
-    cmd += ["-map", "a:0", "-vn", "-sn", "-dn",
+        cmd += ["-t", _sekunden(duration)]
+    cmd += ["-map", "0:a:0", "-vn", "-sn", "-dn",
             "-f", "f32le", "-acodec", "pcm_f32le",
             "-ac", str(channels), "-ar", str(sr), "-"]
     errfile = tempfile.TemporaryFile()
@@ -116,14 +121,14 @@ def loudness(path: str, start=None, duration=None) -> dict:
     """
     cmd = ["ffmpeg", "-hide_banner", "-nostats", "-nostdin"]
     if start:
-        cmd += ["-ss", f"{float(start)}"]
+        cmd += ["-ss", _sekunden(start)]
     cmd += ["-i", path]
     if duration:
-        cmd += ["-t", f"{float(duration)}"]
+        cmd += ["-t", _sekunden(duration)]
     # asplit: ebur128 rechnet intern in doppelter Genauigkeit. Haengt astats
     # in derselben Kette dahinter, misst es die konvertierten Samples und
     # meldet unsinnige Bittiefen (z. B. 40/44 statt 20/24).
-    cmd += ["-map", "a:0", "-vn", "-filter_complex",
+    cmd += ["-vn", "-filter_complex",
             "[0:a]asplit=2[e][s];"
             "[e]ebur128=peak=true:framelog=verbose[eo];"
             "[s]astats=measure_perchannel=none[so]",
