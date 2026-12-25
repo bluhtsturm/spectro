@@ -46,6 +46,7 @@ MESSAGES: dict[str, dict[str, str]] = {
         "band.limited": "Bandbegrenzung bei {edge}{hint}.",
         "band.limited_hint": ", typisch für {what}",
         "rate.44100": "44,1 kHz", "rate.48000": "48 kHz", "rate.88200": "88,2 kHz",
+        "rate.96000": "96 kHz", "rate.176400": "176,4 kHz", "rate.192000": "192 kHz",
         "hint.low": ("eine verlustbehaftete Kodierung mit niedriger Bitrate " +
                      "(MP3 oder AAC um 128 bis 192 kbit/s)"),
         "hint.mid": ("eine verlustbehaftete Kodierung mittlerer Bitrate"),
@@ -105,6 +106,7 @@ MESSAGES: dict[str, dict[str, str]] = {
             "Restsignal {depth:.1f} dB – gleiche Aufnahme, aber deutlich anderes "
             "Mastering oder starke Kompression"),
         "null.distant": "Restsignal {depth:.1f} dB – allenfalls entfernt verwandtes Material",
+        "null.inverted": " (eine der beiden Fassungen ist verpolt)",
 
         # --- Residual ----------------------------------------------------
         "res.impulses": (
@@ -240,6 +242,8 @@ MESSAGES: dict[str, dict[str, str]] = {
         "cli.yes_no": "[j/N]",
         "cli.prune": "Ergebnisablage: {checked} geprüft, {removed} entfernt, {kept} behalten.",
         "cli.index_needed": "Fehler: --prune braucht --index",
+        "cli.output_single": ("Fehler: -o/--output gilt für eine einzelne Datei – bei "
+                              "mehreren das Zielverzeichnis mit -d/--outdir angeben"),
         "cli.index_unusable": "Fehler: Ergebnisablage nicht nutzbar: {msg}",
         "help.description": "Erzeugt Spektrogramme aus Audiodateien (Dekodierung über ffmpeg).",
         "help.meta_file": "DATEI",
@@ -352,6 +356,7 @@ MESSAGES: dict[str, dict[str, str]] = {
         "band.limited": "Band limit at {edge}{hint}.",
         "band.limited_hint": ", typical of {what}",
         "rate.44100": "44.1 kHz", "rate.48000": "48 kHz", "rate.88200": "88.2 kHz",
+        "rate.96000": "96 kHz", "rate.176400": "176.4 kHz", "rate.192000": "192 kHz",
         "hint.low": ("a lossy encoding at a low bitrate (MP3 or AAC around 128 to 192 kbit/s)"),
         "hint.mid": ("a lossy encoding at a medium bitrate"),
         "hint.high": ("a lossy encoding at a high bitrate (MP3 256 or 320, " +
@@ -403,6 +408,7 @@ MESSAGES: dict[str, dict[str, str]] = {
             "Residual {depth:.1f} dB – same recording, but clearly different "
             "mastering or heavy compression"),
         "null.distant": "Residual {depth:.1f} dB – at best distantly related material",
+        "null.inverted": " (one of the two versions has inverted polarity)",
 
         "res.impulses": (
             "The residual consists almost entirely of short impulses – what was "
@@ -532,6 +538,8 @@ MESSAGES: dict[str, dict[str, str]] = {
         "cli.yes_no": "[y/N]",
         "cli.prune": "result index: {checked} checked, {removed} removed, {kept} kept.",
         "cli.index_needed": "error: --prune needs --index",
+        "cli.output_single": ("error: -o/--output takes a single file – for several, "
+                              "name the target folder with -d/--outdir"),
         "cli.index_unusable": "error: result index unusable: {msg}",
         "help.description": "Draws spectrograms of audio files (decoding through ffmpeg).",
         "help.meta_file": "FILE",

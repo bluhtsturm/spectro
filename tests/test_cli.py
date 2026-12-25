@@ -1,13 +1,18 @@
 """Kommandozeile: sie muss dasselbe sagen wie Oberfläche und API."""
 
 import json
+import os
+import shutil
+import subprocess
 import sys
 
 import pytest
 
 import spectro
 from app import band, core
+from app.i18n import t
 from app.sidecar import SidecarStore
+from conftest import SR, tone, write_pcm
 
 
 def starten(monkeypatch, *argv) -> int:
@@ -186,3 +191,85 @@ class TestSprache:
         with pytest.raises(SystemExit) as ende:
             starten(monkeypatch, "--fft", 1000, "--lang", "en", "x.flac")
         assert "power of two" in str(ende.value)
+
+
+class TestVergleichsbild:
+    def test_zielordner_wird_angelegt(self, tmp_path, fullband, lossy, monkeypatch):
+        ziel = tmp_path / "neu" / "tief"
+        assert starten(monkeypatch, "--compare", fullband, lossy, "--lang", "en",
+                       "-d", ziel) == 0
+        assert (ziel / "comparison.png").exists()
+
+    def test_ohne_bild(self, tmp_path, fullband, lossy, capsys, monkeypatch):
+        """--no-image galt beim Vergleich nicht."""
+        assert starten(monkeypatch, "--compare", fullband, lossy, "--lang", "en",
+                       "-d", tmp_path, "--no-image") == 0
+        assert list(tmp_path.iterdir()) == []
+        assert "comparison.png" not in capsys.readouterr().out
+
+
+class TestMehrereMessungen:
+    def test_ein_zielname_fuer_mehrere_dateien(self, tmp_path, fullband, lossy,
+                                               monkeypatch):
+        """Jede Datei überschrieb das Bild der vorigen."""
+        ziel = tmp_path / "bild.png"
+        with pytest.raises(SystemExit) as ende:
+            starten(monkeypatch, "-o", ziel, fullband, lossy)
+        assert "-d/--outdir" in str(ende.value)
+        assert not ziel.exists()
+
+    def test_fehler_einer_messung_laesst_die_uebrigen_laufen(self, media, capsys,
+                                                             monkeypatch):
+        """Zu kurz für Tiefton: --clicks lief danach gar nicht mehr."""
+        kurz = write_pcm(media / "eine_sekunde.flac", tone(SR, 440), SR)
+        with pytest.raises(core.AudioError) as tiefton:
+            core.lowfreq_scan(str(kurz))
+        anzahl = core.impulse_scan(str(kurz))["count"]
+        assert starten(monkeypatch, "--no-image", "--lowfreq", "--clicks",
+                       "--lang", "de", kurz) == 0
+        zeilen = capsys.readouterr().out
+        assert str(tiefton.value) in zeilen
+        assert t("cli.impulses", "de", count=anzahl, rate=0.0, strong=0) in zeilen
+
+    def test_json_enthaelt_die_angeforderten_messungen(self, clicks, capsys,
+                                                       monkeypatch):
+        """--clicks, --wow und --sweep wurden mit --json übergangen."""
+        assert starten(monkeypatch, "--json", clicks) == 0
+        ohne = json.loads(capsys.readouterr().out)
+        assert starten(monkeypatch, "--json", "--clicks", "--wow", "--sweep",
+                       clicks) == 0
+        mit = json.loads(capsys.readouterr().out)
+        bericht, voll = (d[0] if isinstance(d, list) else d for d in (ohne, mit))
+        assert not {"clicks", "wowflutter", "sweep"} & bericht.keys()
+        assert voll["clicks"]["count"] == core.impulse_scan(str(clicks))["count"]
+        assert voll["wowflutter"] and voll["sweep"]
+        assert {k: voll[k] for k in bericht} == bericht
+
+
+class TestUngewoehnlicheNamen:
+    @pytest.mark.skipif(sys.platform != "linux", reason="Dateinamen als Bytes")
+    def test_latin1_im_scan(self, tmp_path, fullband):
+        """Ein Name, der kein UTF-8 ist, beendete den ganzen Scan."""
+        ordner = tmp_path / "alt"
+        ordner.mkdir()
+        shutil.copy(fullband, os.fsencode(ordner) + b"/M\xfcller.flac")
+        shutil.copy(fullband, ordner / "z.flac")
+        cp = subprocess.run(
+            [sys.executable, spectro.__file__, "--scan", str(ordner), "--seconds", "5",
+             "--index", str(tmp_path / "index"), "--csv", str(tmp_path / "s.csv")],
+            capture_output=True)
+        assert cp.returncode == 0, cp.stderr.decode(errors="replace")[-500:]
+        tabelle = (tmp_path / "s.csv").read_bytes()
+        assert b"M\xfcller.flac" in tabelle and b"z.flac" in tabelle
+
+
+class TestRueckfrage:
+    def test_ohne_eingabe_wird_nichts_geloescht(self, tmp_path, fullband, monkeypatch):
+        """Unter cron gibt es niemanden, der antwortet."""
+        shutil.copy(fullband, tmp_path / "a.flac")
+
+        def ende(_):
+            raise EOFError
+        monkeypatch.setattr("builtins.input", ende)
+        assert starten(monkeypatch, "--upload-dir", tmp_path, "--delete-all") == 0
+        assert (tmp_path / "a.flac").exists()

@@ -90,7 +90,8 @@ trace. The verdict text says so explicitly.
 
 **The rule.** The source rate is not derived from the edge but from the point
 where the spectrum has fallen 40 dB below the level at the edge. That point is
-compared against 22.05 / 24 / 44.1 kHz (± 1.8 kHz).
+compared against half the sample rate of the usual sources (22.05 / 24 / 44.1 /
+48 / 88.2 / 96 kHz, ± 1.8 kHz).
 
 **Why.** The edge sits in the filter's transition band, well below the source's
 Nyquist frequency. For 96 kHz files with a 48 kHz source it lands at
@@ -168,6 +169,13 @@ one per minute.
 0.5 seconds and connected linearly. A running median would be cleaner but costs
 several times the computation; the block variant processes a five-minute
 recording in a little over two seconds.
+
+**Low sample rates.** The window has 256 samples, just under 6 ms at 44.1 kHz.
+At 24 kHz and below it lasts more than 10 ms and every event counts as too wide:
+at most one of five inserted impulses was found. Below 44.1 kHz the window is
+therefore halved until it lasts no more than 6.5 ms, and below 16 kHz the
+high-frequency band starts at a quarter of the sample rate. This has only been checked on generated signals, not on real
+recordings.
 
 **Limit.** What the scan finds is a suggestion to listen to. The timestamps can
 be clicked in the interface; they zoom the spectrogram to the spot.

@@ -7,6 +7,7 @@ Messung die Vorgaben zurückliefert.
 """
 
 import subprocess
+import sys
 
 import numpy as np
 import pytest
@@ -121,3 +122,15 @@ class TestGrenzen:
         r = core.tone_sweep(str(ziel))
         kurve = r["response"]["L"]
         assert max(abs(k["db"]) for k in kurve) < 1.0, kurve
+
+    def test_erste_stufe_nach_einem_bezugston(self, media, monkeypatch):
+        """Der Umkehrpunkt gehört zur Reihe, die an ihm beginnt.
+
+        Steht vor der aufsteigenden Folge ein Bezugston bei 1 kHz, ist ihre
+        erste Stufe zugleich das Ende eines absteigenden Laufs - und fehlte.
+        """
+        monkeypatch.setattr(sys.modules[__name__], "STUFEN", [1000, *STUFEN])
+        r = core.tone_sweep(str(tonfolge(media, "sweep_bezugston.flac")))
+        gefunden = [k["hz"] for k in r["response"]["L"]]
+        assert min(gefunden) == pytest.approx(30, abs=2), gefunden
+        assert len(gefunden) == len(STUFEN) - 1, gefunden

@@ -145,6 +145,7 @@ Das Kommandozeilenwerkzeug nutzt denselben Analysekern:
 ```bash
 ./spectro.py album.flac                        # Spektrogramm als PNG
 ./spectro.py --cutoff --json */*.flac          # Analysebericht als JSON
+./spectro.py --json --clicks --wow platte.flac # samt Störungssuche und Gleichlauf
 ./spectro.py -s log --fft 8192 -c all live.wav # log-Skala, Kanäle einzeln
 ./spectro.py --compare original.flac rip.m4a -o vergleich.png
 ./spectro.py --compare a.flac b.flac --null --json   # Nullprobe als JSON
@@ -304,13 +305,13 @@ fünf Minuten 96 kHz Stereo rund 630 MB) und rechnet den Rest blockweise.
 
 ```bash
 pip install -r requirements.txt -r requirements-dev.txt
-pytest                 # 312 Tests, rund 110 Sekunden
-pytest --ignore=tests/test_browser.py   # ohne Browser, rund 80 Sekunden
+pytest                 # 414 Tests, rund 140 Sekunden
+pytest --ignore=tests/test_browser.py   # ohne Browser, rund 95 Sekunden
 ruff check app spectro.py tests
 ```
 
 Die Testsuite erzeugt alle Prüfsignale selbst mit ffmpeg; im Repository liegt
-kein Audiomaterial. Fünfzehn der Tests bedienen die Oberfläche in einem echten
+kein Audiomaterial. 28 der Tests bedienen die Oberfläche in einem echten
 Chromium und scheitern bei jedem Konsolen- oder Seitenfehler – sie brauchen
 `playwright install chromium` und überspringen sich, wenn er fehlt.
 

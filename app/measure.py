@@ -408,7 +408,9 @@ def tone_sweep(path: str, p: Params | None = None, reference_hz: float = 1000.0,
             else:
                 if len(lauf) > len(beste):
                     beste = lauf
-                lauf = [schritt]
+                # Der Umkehrpunkt gehoert zu beiden Durchlaeufen: nach einem
+                # Bezugston bei 1 kHz fehlte sonst die erste Stufe der Reihe
+                lauf = [schritt] if gleiche else [lauf[-1], schritt]
         if len(lauf) > len(beste):
             beste = lauf
         if len(beste) < 4:
@@ -512,12 +514,20 @@ def impulse_scan(path: str, p: Params | None = None, threshold_db: float = 14.0,
     p = (p or Params()).validate()
     info = probe(path)
     sr = int(p.sr or info["sample_rate"])
-    nfft, hop = 256, 64
+    # 256 Samples sind bei 44,1 kHz knapp 6 ms. Bei 24 kHz und darunter sind es
+    # mehr als 10 ms: jeder Knackser galt als zu breit, und der Bericht meldete
+    # "keine Stoerungen".
+    nfft = 256
+    while nfft > 32 and nfft / sr > 0.0065:
+        nfft //= 2
+    hop = nfft // 4
     df = sr / nfft
 
     # Oberhalb der Bandkante steht bei hochgesampeltem Material nur Rauschen,
     # deshalb das Hochtonband bei 20 kHz bzw. der halben Nyquistrate kappen.
-    hi0 = int(6000 / df)
+    # Unter 16 kHz Abtastrate gibt es ab 6 kHz (fast) nichts mehr zu messen,
+    # dort zaehlt die obere Haelfte des Bandes.
+    hi0 = int((6000 if sr >= 16000 else sr / 4) / df)
     hi1 = int(min(0.45 * sr, 20000) / df) if sr > 50000 else nfft // 2 + 1
     hi1 = max(hi0 + 2, hi1)
     hf, lf, samples = _impulse_envelopes(path, sr, p.start, p.duration, nfft, hop,

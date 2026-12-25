@@ -31,26 +31,37 @@ def target_freqs(scale: str, fmin: float, fmax: float, rows: int) -> np.ndarray:
     return _imel(np.linspace(_mel(max(fmin, 0.0)), _mel(fmax), rows))
 
 
+def _linear_ticks(lo: float, hi: float) -> list:
+    step = 50000
+    for s in (1, 2, 5, 10, 20, 50, 100, 250, 500, 1000, 2000, 2500, 5000,
+              10000, 20000):
+        if (hi - lo) / s <= 12:
+            step = s
+            break
+    # Nur Striche innerhalb der Achse: einer darueber landete an ihrem oberen
+    # Ende, bei fmax 19600 stand dort dann "20k"
+    first = int(np.ceil(lo / step))
+    last = int(np.floor(hi / step + 1e-9))
+    return [float(k * step) for k in range(first, last + 1)]
+
+
 def pick_ticks(scale: str, lo: float, hi: float) -> list:
     if scale == "linear":
-        step = 20000
-        for s in (100, 250, 500, 1000, 2000, 2500, 5000, 10000, 20000):
-            if (hi - lo) / s <= 12:
-                step = s
-                break
-        first = np.ceil(lo / step) * step
-        return list(np.arange(first, hi + step / 2, step))
+        return _linear_ticks(lo, hi)
     cands = ([20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 15000, 20000,
               24000, 32000, 48000, 96000] if scale == "log" else
              [0, 100, 250, 500, 1000, 2000, 3000, 4000, 6000, 8000, 11000,
               14000, 18000, 22000, 32000, 48000, 96000])
-    return [f for f in cands if lo <= f <= hi]
+    ticks = [f for f in cands if lo <= f <= hi]
+    # Im Zoom liegt oft keine der festen Marken im Bild (3,1 bis 3,9 kHz) -
+    # die Achse blieb dann ganz ohne Beschriftung
+    return ticks if len(ticks) >= 3 else _linear_ticks(lo, hi)
 
 
 # Aendert sich, wenn dieselben Daten anders gezeichnet werden. Gehoert in den
 # Cache-Schluessel der Bilder, nicht in die Analyseversion: die macht auch
 # die Ergebnisablage ungueltig, und dafuer gibt es hier keinen Grund.
-RENDER_VERSION = 3
+RENDER_VERSION = 4
 
 
 def remap(db: np.ndarray, sr: int, nfft: int, freqs: np.ndarray) -> np.ndarray:
@@ -92,6 +103,8 @@ def resample_cols(db: np.ndarray, n: int) -> np.ndarray:
     """Streckt/staucht die Zeitachse auf n Spalten (fuer Differenzbilder)."""
     if db.shape[1] == n:
         return db
+    if db.shape[1] == 1:                 # nichts zu interpolieren
+        return np.repeat(db, n, axis=1)
     idx = np.clip(np.linspace(0, db.shape[1] - 1.000001, n), 0, db.shape[1] - 1.000001)
     i0 = idx.astype(int)
     frac = (idx - i0).astype(np.float32)
@@ -99,6 +112,15 @@ def resample_cols(db: np.ndarray, n: int) -> np.ndarray:
 
 
 # --------------------------------------------------------------------------
+
+
+def _anzeigbar(text: str) -> str:
+    """Beschriftung aus einem Dateinamen, die sich sicher zeichnen laesst.
+
+    Dateinamen unter Linux sind Bytes; was kein UTF-8 ist, kommt als einzelnes
+    Surrogat an, und daran bricht der Schriftsatz ab.
+    """
+    return text.encode("utf-8", "replace").decode("utf-8")
 
 
 def render(panels: list, p: Params, out, title: str = "", subtitle: str = "") -> list:
@@ -173,8 +195,11 @@ def render(panels: list, p: Params, out, title: str = "", subtitle: str = "") ->
             sp.set_color(th["fg"])
             sp.set_alpha(0.35)
         ax.grid(axis="y", color=th["grid"], alpha=0.12, lw=0.5)
-        ax.text(0.006, 0.985, pan.label + (f"   ({pan.note})" if pan.note else ""),
-                transform=ax.transAxes, ha="left", va="top", fontsize=8.5,
+        ax.text(0.006, 0.985,
+                _anzeigbar(pan.label) + (f"   ({pan.note})" if pan.note else ""),
+                # kein Formelsatz: zwei Dollarzeichen im Dateinamen
+                # ("Ke$ha - Ti$$e") galten sonst als Formel
+                parse_math=False, transform=ax.transAxes, ha="left", va="top", fontsize=8.5,
                 color=th["fg"],
                 bbox={"facecolor": th["bg"], "alpha": 0.6,
                       "edgecolor": "none", "pad": 2.5})
@@ -202,8 +227,8 @@ def render(panels: list, p: Params, out, title: str = "", subtitle: str = "") ->
             cb2.ax.tick_params(colors=th["fg"], labelsize=7)
             cb2.outline.set_alpha(0.35)
         if title:
-            fig.suptitle(title + ("\n" + subtitle if subtitle else ""),
-                         color=th["fg"], fontsize=10, y=1 - 0.08 / fig_h,
+            fig.suptitle(_anzeigbar(title) + ("\n" + subtitle if subtitle else ""),
+                         parse_math=False, color=th["fg"], fontsize=10, y=1 - 0.08 / fig_h,
                          verticalalignment="top")
 
     fig.savefig(out, format="png", facecolor=th["bg"])
@@ -223,7 +248,11 @@ def render(panels: list, p: Params, out, title: str = "", subtitle: str = "") ->
 
 def _fmt_time(v, span: float | None = None) -> str:
     """Zeitachse: bei kurzen Ausschnitten mit Nachkommastellen, sonst m:ss."""
-    v = max(v, 0)
+    # Erst runden, dann zerlegen: Achsenstriche liegen durch Fliesskomma-
+    # Rundung knapp unter dem vollen Wert, 59,9999999 s wurde sonst zu
+    # "0:59" oder "0:60.0"
+    stellen = 0 if span is None or span >= 20 else 1 if span >= 2 else 3
+    v = round(max(v, 0) + 1e-9, stellen) if stellen else int(max(v, 0) + 1e-6)
     if span is not None and span < 2:
         return f"{int(v)//60}:{v % 60:06.3f}"
     if span is not None and span < 20:

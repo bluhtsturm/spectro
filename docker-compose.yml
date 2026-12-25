@@ -20,6 +20,7 @@ services:
       LANG_DEFAULT: "${LANG_DEFAULT:-de}"
       AUTH_USER: "${AUTH_USER:-}"
       AUTH_PASS: "${AUTH_PASS:-}"
+      LOG_LEVEL: "${LOG_LEVEL:-INFO}"
     volumes:
       # Medienordner immer read-only einhaengen - spectro schreibt dort nie.
       # Pfade in .env setzen; weitere Ordner einfach ergaenzen und in

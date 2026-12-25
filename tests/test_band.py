@@ -7,7 +7,8 @@ falsch lag. Wer eine Schwelle ändert, sieht hier zuerst, was dabei kaputtgeht.
 import numpy as np
 import pytest
 
-from app import core
+from app import band, core
+from conftest import SR, ff, noise, tone, write_pcm
 
 
 def band_of(path, nfft=2048):
@@ -355,3 +356,70 @@ class TestMusterVokabular:
     def test_abschnittszahlen_bleiben_als_kennzahl(self, fullband):
         b = core.band_report(str(fullband), core.Params(nfft=4096, overlap=0.5))
         assert "blocks" in b and "blocks_with_edge" in b
+
+
+class TestBandbreiteAmRand:
+    """Die Glättung darf an der Nyquist-Frequenz keine Energie erfinden."""
+
+    @pytest.mark.parametrize("boden", [-60.0, -80.0, -100.0])
+    def test_rauschboden_reicht_nicht_bis_nyquist(self, boden):
+        """np.convolve füllt am Rand mit Nullen auf, und 0 dB ist Vollpegel.
+
+        Lag der Rauschboden über etwa −93 dB, stand die Bandbreite dadurch
+        immer bei Nyquist, egal wo der Inhalt aufhörte.
+        """
+        f = np.arange(2049) * 48000 / 4096
+        med = np.where(f < 16000, 0.0, boden)
+        assert core.signal_bandwidth(med, 48000, 4096) == pytest.approx(16000, abs=150)
+
+    def test_mehr_glaettung_als_werte(self):
+        """Bei sehr kleiner FFT lieferte die Faltung mehr Werte als hineingingen."""
+        glatt = band._smooth(np.full(5, -40.0), 9)
+        assert glatt == pytest.approx(np.full(5, -40.0))
+
+    def test_dumpfer_abschnitt_bestimmt_nicht_die_grenze(self, media):
+        """Eine Vollbanddatei mit einer dumpfen Stelle stand im Scan bei 9 kHz."""
+        p = media / "teil_dumpf.flac"
+        x = noise(SR * 32, seed=4) * 2
+        s = slice(SR * 4, SR * 6)
+        spektrum = np.fft.rfft(x[s])
+        spektrum[np.fft.rfftfreq(SR * 2, 1 / SR) > 9000] *= 1e-4
+        x[s] = np.fft.irfft(spektrum)
+        write_pcm(p, x, SR)
+        q = core.quickcheck(str(p))
+        assert q["pattern"] == "voll"
+        assert q["cutoff_hz"] > 20000
+
+
+class TestQuellraten:
+    def test_96_in_192_ist_hochgesampelt(self, media):
+        """Ohne 96 kHz in der Liste galt das als möglicher Transcode."""
+        quelle, ziel = media / "_q96.flac", media / "up192.flac"
+        n = 96000 * 6
+        write_pcm(quelle, noise(n, seed=3) + tone(n, 1000, sr=96000), 96000,
+                  sample_fmt="s32", bits=24)
+        ff(["-i", str(quelle), "-af", "aresample=192000:resampler=soxr:precision=28",
+            "-sample_fmt", "s32", "-bits_per_raw_sample", "24", str(ziel)])
+        for sprache, text in (("de", "96 kHz"), ("en", "96 kHz")):
+            b = core.band_report(str(ziel), core.Params(lang=sprache))
+            assert b["pattern"] == "hochgesampelt", b["verdict"]["text"]
+            assert b["source_rate_hint"] == 96000
+            assert text in b["verdict"]["text"]
+
+    @pytest.mark.parametrize("sprache", ["de", "en"])
+    def test_jede_quellrate_hat_einen_namen(self, sprache):
+        from app.i18n import t
+        for rate in band.SOURCE_RATES:
+            assert "kHz" in t(f"rate.{rate}", sprache)
+
+
+class TestUrteilUnabhaengigVomBild:
+    @pytest.mark.parametrize("kw", [{"window": "blackman"}, {"window": "hamming"},
+                                    {"max_cols": 200}])
+    def test_fenster_und_verdichtung_aendern_das_urteil_nicht(self, brickwall_20k, kw):
+        """Die Kante verschob sich mit dem Fenster um mehr als 200 Hz."""
+        bezug = core.band_report(str(brickwall_20k), core.Params())
+        p = core.Params(nfft=core.REFERENCE_NFFT, overlap=0.5, **kw)
+        a = core.analyse(str(brickwall_20k), p)
+        assert core.band_report(str(brickwall_20k), p, a.mags[0], a.sr,
+                                a.info["codec"]) == bezug

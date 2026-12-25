@@ -184,3 +184,57 @@ class TestWurzelnamen:
         lang = "/" + "/".join(["verzeichnis"] * 40)
         assert len(store.path_for(lang, "x.flac").parent.name) < 100
         assert store.save(lang, "x.flac", fullband, "q", {"n": 1})
+
+
+class TestFremdeDateien:
+    """Zeigt --index versehentlich auf einen anderen Ordner, darf dort nichts
+    verschwinden: Aufräumen löschte jedes JSON, das kein Eintrag war."""
+
+    @pytest.fixture
+    def projekt(self, tmp_path):
+        ordner = tmp_path / "projekt"
+        (ordner / "leer").mkdir(parents=True)
+        (ordner / "liste.json").write_text("[1, 2]", encoding="utf-8")
+        (ordner / "kaputt.json").write_text("{nein", encoding="utf-8")
+        (ordner / "package.json").write_text('{"name": "x"}', encoding="utf-8")
+        return ordner
+
+    @pytest.mark.parametrize("aktion", ["prune", "clear"])
+    def test_bleiben_unberuehrt(self, projekt, fullband, aktion):
+        vorher = sorted(p.relative_to(projekt) for p in projekt.rglob("*"))
+        store = SidecarStore(projekt)
+        assert store.stats()["entries"] == 0
+        store.save("m", "tief/a.flac", fullband, "q", {"n": 1})
+        assert store.stats()["entries"] == 1
+        if aktion == "prune":
+            assert store.prune(lambda root, rel: None) == \
+                {"checked": 1, "removed": 1, "kept": 0}
+        else:
+            assert store.clear() == 1
+        assert sorted(p.relative_to(projekt) for p in projekt.rglob("*")) == vorher
+
+
+class TestSpeichern:
+    def test_waehrend_der_messung_ersetzte_datei(self, store, tmp_path, fullband):
+        """Der Zustand vor der Messung zählt, nicht der beim Ablegen: sonst
+        galt das alte Ergebnis für die neue Fassung."""
+        f = tmp_path / "a.flac"
+        f.write_bytes(fullband.read_bytes())
+        stand = f.stat()
+        f.write_bytes(b"neue Fassung")
+        assert store.save("m", "a.flac", f, "q", {"n": 1}, stand)
+        assert store.load("m", "a.flac", f, "q") is None
+
+    def test_name_ohne_utf8(self, store, fullband):
+        name = "M\udcfcller.flac"                     # Latin-1 auf der Platte
+        assert store.save("m", name, fullband, "q", {"name": name})
+        assert store.load("m", name, fullband, "q") == {"name": name}
+        assert store.prune(lambda root, rel: fullband)["kept"] == 1
+
+    def test_fehlschlag_hinterlaesst_keine_zwischendatei(self, store, fullband,
+                                                        monkeypatch):
+        def voll(*a, **k):
+            raise OSError(28, "No space left on device")
+        monkeypatch.setattr("app.sidecar.json.dump", voll)
+        assert store.save("m", "a.flac", fullband, "q", {"n": 1}) is False
+        assert [f for f in store.base.rglob("*") if f.is_file()] == []
