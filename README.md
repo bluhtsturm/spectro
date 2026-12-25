@@ -305,7 +305,7 @@ of 96 kHz stereo about 630 MB) and computes the rest block by block.
 
 ```bash
 pip install -r requirements.txt -r requirements-dev.txt
-pytest                 # 490 tests, about 195 seconds
+pytest                 # 491 tests, about 195 seconds
 pytest --ignore=tests/test_browser.py   # without a browser, about 130 seconds
 ruff check app spectro.py tests
 ```
@@ -342,10 +342,11 @@ diagnosis.
 
 ## Releases
 
-Tagging `v1.2.3` builds a multi-architecture image (amd64 and arm64),
-publishes it to `ghcr.io` and then creates the GitHub release page from the
-matching section of both changelogs – English on top, German below. For an
-older tag the page can be created by hand with the *Release-Seite* workflow.
+Tagging `v1.2.3` builds a multi-architecture image (amd64 and arm64), starts
+both, publishes them to `ghcr.io` only if both answer, and then creates the
+GitHub release page from the matching section of both changelogs – English on
+top, German below. For an older tag the page can be created by hand with the
+*Release-Seite* workflow.
 Pull requests that change the *Release* workflow, the Dockerfile or the pinned
 versions run the same build as a probe without publishing and start both
 images – the arm64 one emulated with QEMU. Started by hand, *Release* is a

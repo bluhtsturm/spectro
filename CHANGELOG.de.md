@@ -10,7 +10,7 @@ Die Analyseversion (`ANALYSIS_VERSION` in `app/core.py`) wird erhöht, sobald
 sich Messung oder Bewertung ändern. Cache und Ergebnisablage werden dadurch
 ungültig, damit nach einem Update keine alten Bewertungen ausgeliefert werden.
 
-## [Unveröffentlicht]
+## [1.3.0] – 25.12.2026
 
 Die Analyseversion steigt auf 14: Nullprobe, Lautheit im Ausschnitt, Gleichlauf,
 Energieverteilung und der Umgang mit Stille messen jetzt anders. Scan-Ergebnisse
@@ -80,6 +80,9 @@ Veröffentlichung
 
 - Fehlt eine mit `--null` oder `--residual` verlangte Ausgabe, ist der
   Rückgabewert 1 statt 0, und die Meldung steht auf der Fehlerausgabe
+- FastAPI 0.165.0, uvicorn 0.55.0, numpy 2.5.5 und python-multipart 0.0.34; alle
+  Messungen liefern dieselben Ergebnisse wie vorher. FastAPI bringt
+  `opentelemetry-api` mit, im Image werden damit keine Daten verschickt
 
 ## [1.2.0] – 25.12.2026
 
