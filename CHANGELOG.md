@@ -10,7 +10,7 @@ The analysis version (`ANALYSIS_VERSION` in `app/core.py`) goes up whenever a
 measurement or a verdict changes. That invalidates cache and result index, so
 that no stale verdicts are served after an update.
 
-## [Unreleased]
+## [1.3.0] – 2026-12-25
 
 The analysis version goes up to 14: null test, loudness of a section, speed
 stability, energy distribution and the handling of silence now measure
@@ -83,6 +83,9 @@ Publishing
 
 - If an output requested with `--null` or `--residual` is missing, the exit code
   is 1 instead of 0, and the message goes to standard error
+- FastAPI 0.165.0, uvicorn 0.55.0, numpy 2.5.5 and python-multipart 0.0.34; all
+  measurements give the same results as before. FastAPI now pulls in
+  `opentelemetry-api`; the image does not send any data with it
 
 ## [1.2.0] – 2026-12-25
 

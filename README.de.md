@@ -312,7 +312,7 @@ fünf Minuten 96 kHz Stereo rund 630 MB) und rechnet den Rest blockweise.
 
 ```bash
 pip install -r requirements.txt -r requirements-dev.txt
-pytest                 # 490 Tests, rund 195 Sekunden
+pytest                 # 491 Tests, rund 195 Sekunden
 pytest --ignore=tests/test_browser.py   # ohne Browser, rund 130 Sekunden
 ruff check app spectro.py tests
 ```
@@ -351,10 +351,11 @@ findet, ist ein Vorschlag zum Nachhören, keine Diagnose.
 
 ## Veröffentlichungen
 
-Ein Tag `v1.2.3` baut ein Image für amd64 und arm64, veröffentlicht es auf
-`ghcr.io` und legt danach die Release-Seite auf GitHub an – aus dem passenden
-Abschnitt beider Changelogs, Englisch oben, Deutsch darunter. Für einen älteren
-Tag lässt sie sich über den Workflow *Release-Seite* von Hand anlegen.
+Ein Tag `v1.2.3` baut ein Image für amd64 und arm64, startet beide, veröffentlicht
+sie nur dann auf `ghcr.io`, wenn beide antworten, und legt danach die
+Release-Seite auf GitHub an – aus dem passenden Abschnitt beider Changelogs,
+Englisch oben, Deutsch darunter. Für einen älteren Tag lässt sie sich über den
+Workflow *Release-Seite* von Hand anlegen.
 Pull Requests, die den Workflow *Release*, das Dockerfile oder die festgelegten
 Fassungen ändern, führen denselben Bau als Probe ohne Veröffentlichung aus und
 starten beide Images – das für arm64 emuliert mit QEMU. Von Hand gestartet ist
