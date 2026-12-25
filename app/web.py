@@ -370,6 +370,16 @@ def maybe_prune(force: bool = False, behalten: Path | None = None) -> None:
         prune_cache(behalten)
 
 
+def ablegen(ablage: Path, daten: dict) -> None:
+    """Schreibt Messwerte in den Cache und raeumt ihn bei Bedarf auf.
+
+    Vorher raeumten nur Bilder und Residuen auf: wer ueber die API nur
+    Messungen abruft, liess den Ordner ueber jede Grenze wachsen.
+    """
+    write_atomic(ablage, json.dumps(daten, default=str).encode())
+    maybe_prune()
+
+
 def _cache_entry(f: Path) -> bool:
     """Eintraege, die nach Groesse und Alter aufgeraeumt werden."""
     return (f.suffix in (".png", ".flac")
@@ -632,6 +642,35 @@ def params_from_query(qp, lang: str = DEFAULT_LANG) -> Params:
         raise HTTPException(400, str(e)) from e
 
 
+def band_ablage(f: Path, p: Params) -> Path:
+    """Ablage der Bandanalyse. Sie urteilt immer bei der Bezugsaufloesung, von
+    den Einstellungen zaehlen also nur Ausschnitt, Abtastrate und Sprache."""
+    schluessel = cache_key("band", [f], {"start": p.start, "duration": p.duration,
+                                         "sr": p.sr, "lang": p.lang})
+    return CACHE_DIR / f"{schluessel}.result.json"
+
+
+def band_von(f: Path, p: Params, ablage: Path, a: core.Analysis | None = None) -> dict:
+    """Bandanalyse aus der Ablage, sonst gerechnet und dort abgelegt.
+
+    Bild und Bericht teilen sie sich: beide nennen so dieselbe Bandkante, und
+    die Datei wird dafuer nur einmal dekodiert.
+    """
+    try:
+        band = json.loads(ablage.read_bytes())
+        os.utime(ablage, None)
+        return band
+    except (OSError, ValueError):
+        pass
+    band = (core.band_report(str(f), p, a.mags[0], a.sr, a.info["codec"]) if a
+            else core.band_report(str(f), p))
+    try:
+        ablegen(ablage, band)
+    except OSError:
+        pass
+    return band
+
+
 @app.get("/api/spectrogram.png")
 async def api_spectrogram(request: Request, root: str, path: str):
     f = resolve(root, path)
@@ -643,11 +682,14 @@ async def api_spectrogram(request: Request, root: str, path: str):
     if hit:
         return FileResponse(hit, media_type="image/png",
                             headers=png_headers(key, "hit", boxes_json))
+    ablage = band_ablage(f, p)
 
     def work():
         a = core.analyse(str(f), p)
         panels = core.build_panels(a, p)
-        cut = core.estimate_cutoff(a.mags[0], a.sr, p.nfft)
+        # Dieselbe Grenze wie im Bericht. Vorher schaetzte das Bild sie selbst
+        # und nannte bei einer Kante um 10 kHz mitunter 22 kHz.
+        cut = core.cutoff_hz(band_von(f, p, ablage, a))
         sub = (f"{a.info['codec']} · {a.info['sample_rate']/1000:g} kHz · "
                + t("plot.channels", p.lang, n=a.info["channels"])
                + f" · FFT {p.nfft} · {p.window} · {p.scale}")
@@ -674,6 +716,9 @@ async def api_compare_png(request: Request, a_root: str, a: str, b_root: str, b:
     align = request.query_params.get("align", "1") in ("1", "true")
     diff = request.query_params.get("diff", "1") in ("1", "true")
     key = cache_key("cmp", [fa, fb], {**p.as_dict(), "align": align, "diff": diff})
+    # Auch dieser Schluessel gehoert vor die Rechnung: danach gebildet, legte er
+    # die Kennzahlen der alten Datei unter der inzwischen ersetzten neuen ab
+    ablage = compare_stats_path(fa, fb, p, align)
     if (antwort := not_modified(request, key)) is not None:
         return antwort
     hit, boxes_json = cache_get(key)
@@ -697,8 +742,7 @@ async def api_compare_png(request: Request, a_root: str, a: str, b_root: str, b:
             raise HTTPException(422, clean_msg(e)) from e
     await asyncio.to_thread(cache_put, key, data, boxes)
     try:
-        await asyncio.to_thread(write_atomic, compare_stats_path(fa, fb, p, align),
-                                json.dumps(stats, default=str).encode())
+        await asyncio.to_thread(ablegen, ablage, stats)
     except OSError:
         pass
     return Response(data, media_type="image/png",
@@ -733,8 +777,7 @@ async def api_compare_json(request: Request, a_root: str, a: str, b_root: str, b
         except AudioError as e:
             raise HTTPException(422, clean_msg(e)) from e
     try:
-        await asyncio.to_thread(write_atomic, cached,
-                                json.dumps(stats, default=str).encode())
+        await asyncio.to_thread(ablegen, cached, stats)
     except OSError:
         pass
     return strip_paths(stats, names)
@@ -766,8 +809,7 @@ async def measured(kind: str, files: list, p: Params, extra: dict, compute) -> d
         except AudioError as e:
             raise HTTPException(422, clean_msg(e)) from e
     try:
-        await asyncio.to_thread(write_atomic, ablage,
-                                json.dumps(res, default=str).encode())
+        await asyncio.to_thread(ablegen, ablage, res)
     except OSError:
         pass
     return res
@@ -777,8 +819,10 @@ async def measured(kind: str, files: list, p: Params, extra: dict, compute) -> d
 async def api_report(request: Request, root: str, path: str, loudness: int = 1):
     f = resolve(root, path)
     p = params_from_query(request.query_params, lang_from(request))
+    ablage = band_ablage(f, p)
     rep = await measured("report", [f], p, {"loudness": bool(loudness)},
-                         lambda: core.summary(str(f), p, bool(loudness)))
+                         lambda: core.summary(str(f), p, bool(loudness),
+                                              band_von(f, p, ablage)))
     return strip_paths(rep, {str(f): path})
 
 
@@ -802,10 +846,12 @@ async def api_audio(root: str, path: str, start: float = 0.0,
     finite("duration", duration)
     cmd = ["ffmpeg", "-v", "error", "-nostdin"]
     if start and start > 0:
-        cmd += ["-ss", f"{start:.3f}"]
+        # Mikrosekunden: der Versatz zwischen A und B ist auf ein Sample genau
+        # bekannt, das sind bei 44,1 kHz 0,023 ms
+        cmd += ["-ss", f"{start:.6f}"]
     cmd += ["-i", str(f)]
     if duration:
-        cmd += ["-t", f"{max(min(duration, 3600), 0.1):.3f}"]
+        cmd += ["-t", f"{max(min(duration, 3600), 0.1):.6f}"]
     cmd += ["-map", "0:a:0", "-vn", "-ac", "2", "-b:a", "160k", "-f", "mp3", "-"]
 
     async def gen():
@@ -956,7 +1002,7 @@ def _scan_setup(root: str, path: str, recursive: int, limit: int,
     files, truncated = audio_files(r["path"], base, bool(recursive), limit)
     sprache = normalise(lang)
     return (r, files, seconds, truncated, sprache,
-            f"quickcheck:{int(seconds)}:{sprache}")
+            core.scan_kennung(seconds, sprache))
 
 
 def audio_files(root_path: Path, base: Path, recursive: bool, limit: int):

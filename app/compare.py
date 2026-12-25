@@ -14,12 +14,11 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .audio import _decode_mono, _decoder, _decoder_error, probe
-from .band import band_report, cutoff_hz, estimate_cutoff, to_db
+from .audio import _decoder, _decoder_error, probe
+from .band import band_report, cutoff_hz, to_db
 from .i18n import khz as _khz
 from .i18n import t
 from .params import EPS, AudioError, Params
-from .render import resample_cols
 from .stft import Analysis, analyse
 
 
@@ -82,7 +81,12 @@ def align_shift(a: np.ndarray, b: np.ndarray, max_shift_cols: int = 600) -> int:
         x, y = _overlap(x_all, y_all, lag)
         if x.shape[1] < need:
             return None
-        return float(np.abs(x - y).mean())
+        # Ohne den mittleren Pegelunterschied: jede Datei ist auf ihre eigene
+        # Spitze bezogen. Liegt eine laute Stelle nur in der laengeren, steht
+        # sonst ueberall derselbe Abstand, und der richtige Versatz fiele
+        # gegenueber einem beliebigen kaum auf.
+        d = x - y
+        return float(np.abs(d - d.mean()).mean())
 
     # leichte Bevorzugung kleiner Versaetze: periodisches Material (Loops,
     # Tremolo, Beats) passt sonst auch bei voellig falschem Lag gut zusammen
@@ -137,6 +141,21 @@ def build_panels(analysis: Analysis, p: Params, prefix: str = "") -> list:
     return panels
 
 
+def _verdichten(mag: np.ndarray, faktor: int) -> np.ndarray:
+    """Fasst je `faktor` Spalten mit dem Maximum zusammen - genau wie die
+    Verdichtung beim Einlesen, das Ergebnis ist also dasselbe wie dort."""
+    if faktor <= 1:
+        return mag
+    return np.maximum.reduceat(mag, np.arange(0, mag.shape[1], faktor), axis=1)
+
+
+def _volle_spalten(a: Analysis, nfft: int, pool: int) -> int:
+    """Spalten, deren Fenster alle ganz in der Aufnahme liegen."""
+    if a.samples < nfft:
+        return 0
+    return (1 + (a.samples - nfft) // a.hop) // pool
+
+
 def compare(path_a: str, path_b: str, p: Params, align: bool = True,
             show_diff: bool = True) -> tuple:
     """Analysiert zwei Dateien mit identischen Parametern und bildet die Differenz."""
@@ -159,13 +178,14 @@ def compare(path_a: str, path_b: str, p: Params, align: bool = True,
     # arbeitet in Zweierpotenzen, also bekommen unterschiedlich lange Dateien
     # sonst verschiedene Zeitraster - Ausrichtung und Differenz waeren dann
     # schlicht falsch. Die feinere Seite wird auf das groebere Raster gebracht.
-    col_a = a.duration / max(ma.shape[1], 1)
-    col_b = b.duration / max(mb.shape[1], 1)
-    hop_eff = max(col_a, col_b)
-    if col_a < hop_eff * 0.999:
-        ma = resample_cols(ma, max(1, int(round(a.duration / hop_eff))))
-    if col_b < hop_eff * 0.999:
-        mb = resample_cols(mb, max(1, int(round(b.duration / hop_eff))))
+    # Der Abstand der Spalten steht fest (Vorschub mal Verdichtung). Frueher
+    # wurde er aus Dauer/Spaltenzahl geschaetzt; das letzte Fenster verfaelscht
+    # diesen Wert je nach Laenge, und zwei Dateien mit gleichem Anfang wurden
+    # gegeneinander verzogen und zeigten dort Unterschiede bis 38 dB.
+    pool = max(a.pool, b.pool)
+    ma = _verdichten(ma, pool // a.pool)
+    mb = _verdichten(mb, pool // b.pool)
+    hop_eff = a.hop * pool / sr
 
     shift = 0
     da = to_db(ma, float(ma.max()) or 1.0)
@@ -190,8 +210,8 @@ def compare(path_a: str, path_b: str, p: Params, align: bool = True,
     ]
 
     stats = {
-        "a": {**ia, "cutoff": estimate_cutoff(ma, sr, p.nfft)},
-        "b": {**ib, "cutoff": estimate_cutoff(mb, sr, p.nfft)},
+        "a": dict(ia),
+        "b": dict(ib),
         "offset_s": round(offset, 4),
     }
     # das Spektrum aus der Analyse, nicht das auf das gemeinsame Zeitraster
@@ -207,7 +227,18 @@ def compare(path_a: str, path_b: str, p: Params, align: bool = True,
     # so haengen die Kennzahlen nicht davon ab, ob jemand das Differenzbild
     # eingeschaltet hat, und lassen sich fuer beide Faelle gemeinsam cachen.
     n = min(da.shape[1], db_.shape[1])
-    x, y = da[:, :n], db_[:, :n]
+    if a.samples != b.samples or shift:
+        # Die letzten Spalten enden mit der Aufnahme und sind dort nur zum
+        # Teil gefuellt. Verglichen wird, was auf beiden Seiten vollstaendig
+        # ist - sonst stuende am Ende der kuerzeren Datei ein Unterschied,
+        # den es nicht gibt.
+        voll = min(_volle_spalten(a, p.nfft, pool) - max(shift, 0),
+                   _volle_spalten(b, p.nfft, pool) - max(-shift, 0))
+        n = min(n, voll) if voll > 0 else n
+    # 0 dB ist hier der lauteste Punkt des gemeinsamen Abschnitts, nicht der
+    # der ganzen Datei: eine laute Stelle hinter dem Ende der kuerzeren Datei
+    # verschob sonst die Differenz ueber die ganze Laenge.
+    x, y = (d - d.max() for d in (da[:, :n], db_[:, :n]))
     floor = p.db_top - p.db_range
     d = np.maximum(x, floor) - np.maximum(y, floor)
     # Kennzahlen nur im gemeinsam belegten Band - sonst dominiert die
@@ -240,27 +271,175 @@ def compare(path_a: str, path_b: str, p: Params, align: bool = True,
 # --------------------------------------------------------------------------
 
 
-def _coarse_lag(a: np.ndarray, b: np.ndarray, sr: int) -> int:
-    """Versatz von A gegen B in Samples, per Kreuzkorrelation der Mitte.
+def _energie(x: np.ndarray, schritt: int) -> np.ndarray:
+    """Energie je Block von `schritt` Samples, ueber alle Kanaele."""
+    n = x.shape[0] // schritt
+    bloecke = x[:n * schritt].reshape(n, -1)
+    return np.einsum("ij,ij->i", bloecke, bloecke)
 
-    Korreliert wird ein Ausschnitt von hoechstens 30 s aus der Mitte beider
-    Dateien; mehrkanalige Signale (Form (n, Kanaele)) gehen als Summe ein.
-    Positiv heisst: A beginnt spaeter.
+
+def _suchfenster(a: np.ndarray, b: np.ndarray, win: int, sr: int) -> list:
+    """Anfaenge (in A, in B) der Ausschnitte, an denen der Versatz gesucht wird.
+
+    In aller Regel nur die Mitte beider Dateien. Ist sie still - eine lange
+    Pause zwischen zwei Stuecken -, gibt es dort nichts zu korrelieren: dann
+    kommen die Stellen in Frage, an denen beide Dateien etwas enthalten.
+    """
+    ende_a, ende_b = a.shape[0] - win, b.shape[0] - win
+    mitte = (ende_a // 2, ende_b // 2)
+    if not (ende_a or ende_b):
+        return [mitte]
+    schritt = max(1, sr // 10)
+    summen = [np.concatenate(([0.0], np.cumsum(_energie(x, schritt), dtype=np.float64)))
+              for x in (a, b)]
+
+    def energie(summe: np.ndarray, s: int) -> float:
+        k0 = min(s // schritt, summe.size - 1)
+        k1 = min((s + win) // schritt, summe.size - 1)
+        return float(summe[k1] - summe[k0])
+
+    raster = np.linspace(0, max(ende_a, ende_b),
+                         2 + 4 * max(ende_a, ende_b) // win).astype(int)
+    orte = [mitte] + [(min(int(s), ende_a), min(int(s), ende_b)) for s in raster]
+    werte = np.array([[energie(summe, ort[i]) for i, summe in enumerate(summen)]
+                      for ort in orte])
+    guete = (werte / (werte.max(axis=0) + EPS)).min(axis=1)
+    # 30 dB unter der lautesten Stelle genuegen der Korrelation noch gut
+    if guete[0] >= 1e-3:
+        return [mitte]
+    beste = [int(i) for i in np.argsort(-guete)[:6] if guete[i] >= 1e-3]
+    return list(dict.fromkeys(orte[i] for i in beste)) or [mitte]
+
+
+def _coarse_lag(a: np.ndarray, b: np.ndarray, sr: int) -> int:
+    """Versatz von A gegen B in Samples, per Kreuzkorrelation (n, Kanaele).
+
+    Korreliert wird ein Ausschnitt von hoechstens 30 s, jeder Kanal fuer sich
+    und zusaetzlich die Summe. Nur auf die Summe zu sehen genuegt nicht: bei
+    gegenphasigem Stereo (R = -L) ist sie null, und die Suche fand irgendeinen
+    Versatz. Die Betraege zaehlen, damit sich ein verpolter Kanal nicht gegen
+    den anderen aufhebt. Positiv heisst: A beginnt spaeter.
     """
     win = min(int(30 * sr), a.shape[0], b.shape[0])
-    sa, sb = (a.shape[0] - win) // 2, (b.shape[0] - win) // 2
-
-    def mitte(x: np.ndarray, s: int) -> np.ndarray:
-        seg = x[s:s + win]
-        seg = (seg.mean(axis=1, dtype=np.float64) if seg.ndim == 2
-               else seg.astype(np.float64))
-        return seg - seg.mean()
-
     n = 1 << int(np.ceil(np.log2(2 * win)))
-    xc = np.fft.irfft(np.fft.rfft(mitte(a, sa), n)
-                      * np.conj(np.fft.rfft(mitte(b, sb), n)), n)
-    xc = np.concatenate((xc[-(win - 1):], xc[:win]))
-    return int(np.argmax(np.abs(xc))) - (win - 1) + sa - sb
+
+    def spektrum(seg: np.ndarray) -> np.ndarray:
+        seg = seg.astype(np.float64)
+        seg -= seg.mean()
+        return np.fft.rfft(seg, n)
+
+    def korrelation(x: np.ndarray, y: np.ndarray) -> np.ndarray:
+        # An Ort und Stelle gerechnet: bei 192 kHz belegt jedes dieser Felder
+        # 134 MB
+        X, Y = spektrum(x), spektrum(y)
+        X *= np.conj(Y, out=Y)
+        del Y
+        xc = np.fft.irfft(X, n)
+        return np.abs(xc, out=xc)
+
+    bester, versatz = -1.0, 0
+    for sa, sb in _suchfenster(a, b, win, sr):
+        xa, xb = a[sa:sa + win], b[sb:sb + win]
+        guete = korrelation(xa[:, 0], xb[:, 0])
+        if xa.shape[1] > 1:
+            guete += korrelation(xa[:, 1], xb[:, 1])
+            # Halbe Summe: sie findet auch vertauschte Kanaele
+            guete += korrelation(xa.mean(axis=1), xb.mean(axis=1))
+        guete = np.concatenate((guete[-(win - 1):], guete[:win]))
+        i = int(np.argmax(guete))
+        # Bei mehreren Ausschnitten zaehlt, wo sich beide am aehnlichsten sind,
+        # nicht wo es am lautesten ist
+        spitze = float(guete[i]) / (float(np.linalg.norm(xa) * np.linalg.norm(xb)) + EPS)
+        if spitze > bester:
+            bester, versatz = spitze, i - (win - 1) + sa - sb
+    return versatz
+
+
+@dataclass
+class _Paar:
+    """Zwei Fassungen, ausgerichtet und mit abgeglichenem Pegel."""
+    a: np.ndarray           # (Samples, Kanaele), float32
+    b: np.ndarray
+    sr: int
+    versatz: int            # Samples; positiv: A beginnt spaeter
+    gain: float             # auf B anzuwenden
+    korrelation: float
+    rms_a: float
+    peak_a: float
+
+    def bloecke(self, schritt: int):
+        """(Anfang, A, Residual) blockweise in doppelter Genauigkeit."""
+        for s in range(0, self.a.shape[0], schritt):
+            a = self.a[s:s + schritt].astype(np.float64)
+            yield s, a, a - self.gain * self.b[s:s + schritt].astype(np.float64)
+
+
+def _dekodieren(path: str, sr: int, ch: int, p: Params, sekunden: float) -> np.ndarray:
+    proc = _decoder(path, sr, ch, p.start, sekunden)
+    try:
+        raw = proc.stdout.read()
+    finally:
+        proc.stdout.close()
+        proc.wait()
+        err = _decoder_error(proc)
+    n = len(raw) // (4 * ch)
+    if not n:
+        raise AudioError(t("err.no_samples_from", p.lang,
+                           name=os.path.basename(path), err=err[:200]))
+    # ohne Kopie: das Array teilt sich den Speicher mit den gelesenen Bytes
+    return np.frombuffer(raw, dtype=np.float32, count=n * ch).reshape(-1, ch)
+
+
+def _ausrichten(path_a: str, path_b: str, p: Params, max_seconds: float,
+                mindestens: float) -> _Paar:
+    """Gemeinsame Grundlage von Nullprobe und Residual.
+
+    Beide rechnen auf denselben Kanaelen. Frueher sah die Nullprobe nur die
+    Monosumme: vertauschte Kanaele galten mit -214 dB als identisch, waehrend
+    das exportierte Residual derselben Dateien so laut war wie die Aufnahme.
+    `mindestens` ist der noetige gemeinsame Bereich in Sekunden.
+    """
+    ia, ib = probe(path_a), probe(path_b)
+    sr = int(p.sr or min(ia["sample_rate"], ib["sample_rate"]))
+    ch = 2 if min(ia["channels"], ib["channels"]) >= 2 else 1
+    laenge = min(float(p.duration or max_seconds), max_seconds)
+    a = _dekodieren(path_a, sr, ch, p, laenge)
+    b = _dekodieren(path_b, sr, ch, p, laenge)
+    if min(a.shape[0], b.shape[0]) < mindestens * sr:
+        raise AudioError(t("err.too_short_null", p.lang))
+
+    def still(x: np.ndarray) -> bool:
+        return float(np.vdot(x, x)) < 1e-12 * x.size      # unter -120 dBFS
+
+    # Vor der Ausrichtung: Stille hat keinen Versatz
+    if still(a) or still(b):
+        raise AudioError(t("err.silent", p.lang))
+    lag = _coarse_lag(a, b, sr)
+    if lag > 0:
+        a = a[lag:]
+    elif lag < 0:
+        b = b[-lag:]
+    m = min(a.shape[0], b.shape[0])
+    a, b = a[:m], b[:m]
+    if m < mindestens * sr:
+        raise AudioError(t("err.no_overlap", p.lang))
+    if still(a) or still(b):
+        raise AudioError(t("err.silent", p.lang))
+
+    saa = sbb = sab = peak_a = 0.0
+    for s in range(0, m, 1 << 17):
+        x = a[s:s + (1 << 17)].astype(np.float64)
+        y = b[s:s + (1 << 17)].astype(np.float64)
+        saa += float((x * x).sum())
+        sbb += float((y * y).sum())
+        sab += float((x * y).sum())
+        peak_a = max(peak_a, float(np.abs(x).max()))
+    # Pegel per kleinster Quadrate angleichen (unterschiedliche Aussteuerung)
+    gain = sab / (sbb + EPS)
+    if not np.isfinite(gain) or not 1e-3 <= abs(gain) <= 1000:
+        gain = float(np.sqrt(saa / (sbb + EPS)))    # Rueckfall: reiner Pegelabgleich
+    return _Paar(a, b, sr, lag, gain, float(sab / (np.sqrt(saa * sbb) + EPS)),
+                 float(np.sqrt(saa / a.size)) + EPS, peak_a)
 
 
 def null_test(path_a: str, path_b: str, p: Params | None = None,
@@ -272,40 +451,14 @@ def null_test(path_a: str, path_b: str, p: Params | None = None,
     beide Dateien vom selben Master - unabhaengig von Container und Codec.
     """
     p = (p or Params()).validate()
-    ia, ib = probe(path_a), probe(path_b)
-    sr = int(p.sr or min(ia["sample_rate"], ib["sample_rate"]))
-
-    a = _decode_mono(path_a, sr, p.start, p.duration, max_seconds)
-    b = _decode_mono(path_b, sr, p.start, p.duration, max_seconds)
-    if a.size < sr or b.size < sr:
-        raise AudioError(t("err.too_short_null", p.lang))
-
-    lag = _coarse_lag(a, b, sr)
-
-    x, y = (a[lag:], b) if lag > 0 else (a, b[-lag:]) if lag < 0 else (a, b)
-    m = min(x.size, y.size)
-    x, y = x[:m].astype(np.float64), y[:m].astype(np.float64)
-    if m < sr:
-        raise AudioError(t("err.no_overlap", p.lang))
-
-    # Pegel per kleinster Quadrate angleichen (unterschiedliche Aussteuerung)
-    ref_x = float(np.sqrt((x * x).mean()))
-    ref_y = float(np.sqrt((y * y).mean()))
-    if ref_x < 1e-6 or ref_y < 1e-6:
-        raise AudioError(t("err.silent", p.lang))
-    denom = float((y * y).sum()) + EPS
-    gain = float((x * y).sum()) / denom
-    if not np.isfinite(gain) or abs(gain) > 1000 or abs(gain) < 1e-3:
-        gain = ref_x / (ref_y + EPS)      # Rueckfall auf reinen Pegelabgleich
-    resid = x - gain * y
-
-    def rms(v):
-        return float(np.sqrt((v * v).mean()) + EPS)
-
-    rms_a, rms_r = rms(x), rms(resid)
-    corr = float((x * y).sum() / (np.sqrt((x * x).sum() * (y * y).sum()) + EPS))
-
-    depth = float(20 * np.log10(rms_r / (rms_a + EPS)))
+    paar = _ausrichten(path_a, path_b, p, max_seconds, mindestens=1.0)
+    srr = peak_r = 0.0
+    for _, _, r in paar.bloecke(1 << 17):
+        srr += float((r * r).sum())
+        peak_r = max(peak_r, float(np.abs(r).max()))
+    rms_r = float(np.sqrt(srr / paar.a.size)) + EPS
+    corr = paar.korrelation
+    depth = float(20 * np.log10(rms_r / paar.rms_a))
 
     # Die Korrelation entscheidet zuerst, ob ueberhaupt dasselbe Material
     # vorliegt - erst danach sagt die Nulltiefe etwas ueber den Unterschied.
@@ -326,15 +479,15 @@ def null_test(path_a: str, path_b: str, p: Params | None = None,
         text += t("null.inverted", p.lang)
 
     return {
-        "sample_rate": sr,
-        "offset_samples": int(lag),
-        "offset_ms": round(lag / sr * 1000, 3),
-        "gain_db": round(float(20 * np.log10(abs(gain) + EPS)), 3),
+        "sample_rate": paar.sr,
+        "offset_samples": paar.versatz,
+        "offset_ms": round(paar.versatz / paar.sr * 1000, 3),
+        "gain_db": round(float(20 * np.log10(abs(paar.gain) + EPS)), 3),
         "correlation": round(corr, 5),
         "inverted": verpolt,
-        "residual_db": round(float(depth), 2),
-        "residual_peak_db": round(float(20 * np.log10(np.abs(resid).max() + EPS)), 2),
-        "analysed_seconds": round(m / sr, 2),
+        "residual_db": round(depth, 2),
+        "residual_peak_db": round(float(20 * np.log10(peak_r + EPS)), 2),
+        "analysed_seconds": round(paar.a.shape[0] / paar.sr, 2),
         "verdict": {"level": level, "text": text},
     }
 
@@ -400,57 +553,12 @@ def null_residual(path_a: str, path_b: str, out_path: str,
     bei 15 Minuten 96 kHz Stereo mehrere Gigabyte.
     """
     p = (p or Params()).validate()
-    ia, ib = probe(path_a), probe(path_b)
-    sr = int(p.sr or min(ia["sample_rate"], ib["sample_rate"]))
-    ch = 2 if min(ia["channels"], ib["channels"]) >= 2 else 1
-    laenge = min(float(p.duration or max_seconds), max_seconds)
-
-    def decode(path):
-        proc = _decoder(path, sr, ch, p.start, laenge)
-        try:
-            raw = proc.stdout.read()
-        finally:
-            proc.stdout.close()
-            proc.wait()
-            err = _decoder_error(proc)
-        n = len(raw) // (4 * ch)
-        if not n:
-            raise AudioError(t("err.no_samples_from", p.lang,
-                               name=os.path.basename(path), err=err[:200]))
-        # ohne Kopie: das Array teilt sich den Speicher mit den gelesenen Bytes
-        return np.frombuffer(raw, dtype=np.float32, count=n * ch).reshape(-1, ch)
-
-    A, B = decode(path_a), decode(path_b)
-
-    # Versatz auf der Summe bestimmen, dann beide Kanaele gleich verschieben
-    lag = _coarse_lag(A, B, sr)
-    if lag > 0:
-        A = A[lag:]
-    elif lag < 0:
-        B = B[-lag:]
-    m = min(A.shape[0], B.shape[0])
-    A, B = A[:m], B[:m]
-    if m < sr // 10:
-        raise AudioError(t("err.no_overlap", p.lang))
+    paar = _ausrichten(path_a, path_b, p, max_seconds, mindestens=0.1)
+    A, B, sr, gain = paar.a, paar.b, paar.sr, paar.gain
+    m, ch = A.shape
 
     nf, hp = 4096, 2048                     # Rahmen der Zerlegung
     schritt = hp * 64                       # Blockgroesse, Vielfaches von hp
-
-    def bloecke():
-        for s in range(0, m, schritt):
-            yield (s, A[s:s + schritt].astype(np.float64),
-                   B[s:s + schritt].astype(np.float64))
-
-    # Pegel per kleinster Quadrate angleichen (unterschiedliche Aussteuerung)
-    saa = sbb = sab = peak_a = 0.0
-    for _, a, b in bloecke():
-        saa += float((a * a).sum())
-        sbb += float((b * b).sum())
-        sab += float((a * b).sum())
-        peak_a = max(peak_a, float(np.abs(a).max()))
-    gain = sab / (sbb + EPS)
-    if not np.isfinite(gain) or not 1e-3 < abs(gain) < 1e3:
-        gain = 1.0
 
     # Residual blockweise bilden und direkt zum Encoder schicken. Nebenbei
     # die Energie je halbem Rahmen sammeln: zwei benachbarte Haelften ergeben
@@ -462,29 +570,25 @@ def null_residual(path_a: str, path_b: str, out_path: str,
 
     def residual_bloecke():
         nonlocal srr, peak_r
-        for s, a, b in bloecke():
-            r = a - gain * b
+        for s, a, r in paar.bloecke(schritt):
             srr += float((r * r).sum())
             peak_r = max(peak_r, float(np.abs(r).max()))
             k0 = s // hp
             k1 = min((s + a.shape[0]) // hp, nblk)
             voll = (k1 - k0) * hp
             if voll > 0:
-                ma = a[:voll].mean(axis=1).reshape(-1, hp)
-                mr = r[:voll].mean(axis=1).reshape(-1, hp)
-                e_a[k0:k1] = (ma * ma).sum(axis=1)
-                e_r[k0:k1] = (mr * mr).sum(axis=1)
+                # je Kanal, nicht von der Summe: bei gegenphasigem Stereo ist
+                # die Summe null, und jede Aussage darueber waere erfunden
+                e_a[k0:k1] = _energie(a[:voll], hp) / ch
+                e_r[k0:k1] = _energie(r[:voll], hp) / ch
             yield np.clip(r * boost, -1.0, 1.0).astype(np.float32).tobytes()
 
     _write_flac(out_path, sr, ch, residual_bloecke())
 
-    n_werte = m * ch
-    rms_a = float(np.sqrt(saa / n_werte)) + EPS
-    rms_r = float(np.sqrt(srr / n_werte)) + EPS
-    depth = 20 * np.log10(rms_r / (rms_a + EPS))
-    peak = peak_r
-    crest_r = 20 * np.log10((peak + EPS) / rms_r)
-    crest_a = 20 * np.log10((peak_a + EPS) / rms_a)
+    rms_r = float(np.sqrt(srr / A.size)) + EPS
+    depth = 20 * np.log10(rms_r / paar.rms_a)
+    crest_r = 20 * np.log10((peak_r + EPS) / rms_r)
+    crest_a = 20 * np.log10((paar.peak_a + EPS) / paar.rms_a)
 
     # --- Zerlegung: was erklaert die Differenz? -------------------------------
     stats_extra: dict = {}
@@ -500,17 +604,16 @@ def null_residual(path_a: str, path_b: str, out_path: str,
         # Spektralform des Entfernten gegen die des Programms - in den lauten
         # Abschnitten. Aehnliche Form heisst: es wurde Programm entfernt, nicht
         # nur ein Rauschteppich. Gemittelt wird in Gruppen von Rahmen.
-        win = np.hanning(nf)
+        win = np.hanning(nf)[:, None]
         sa_sum = np.zeros(nf // 2 + 1)
         sr_sum = np.zeros(nf // 2 + 1)
         laut = np.sort(order[-k:])
         for teil in np.array_split(laut, max(1, laut.size // 64)):
             idx = teil[:, None] * hp + np.arange(nf)
             fa = A[idx].astype(np.float64)                 # (Rahmen, nf, Kanaele)
-            fr = (fa - gain * B[idx].astype(np.float64)).mean(axis=2)
-            fa = fa.mean(axis=2)
-            sa_sum += (np.abs(np.fft.rfft(fa * win, axis=1)) ** 2).sum(axis=0)
-            sr_sum += (np.abs(np.fft.rfft(fr * win, axis=1)) ** 2).sum(axis=0)
+            fr = fa - gain * B[idx].astype(np.float64)
+            sa_sum += (np.abs(np.fft.rfft(fa * win, axis=1)) ** 2).sum(axis=(0, 2))
+            sr_sum += (np.abs(np.fft.rfft(fr * win, axis=1)) ** 2).sum(axis=(0, 2))
         dfr = sr / nf
         lo_i, hi_i = int(200 / dfr), int(min(8000, sr / 2 - 100) / dfr)
         if hi_i - lo_i > 16:
@@ -553,11 +656,11 @@ def null_residual(path_a: str, path_b: str, out_path: str,
         "source_crest_db": round(float(crest_a), 1),
         **stats_extra,
         "verdict": verdict,
-        "offset_samples": int(lag),
-        "offset_ms": round(lag / sr * 1000, 3),
+        "offset_samples": paar.versatz,
+        "offset_ms": round(paar.versatz / sr * 1000, 3),
         "gain_db": round(float(20 * np.log10(abs(gain) + EPS)), 3),
         "residual_db": round(float(depth), 2),
-        "residual_peak_db": round(float(20 * np.log10(peak + EPS)), 2),
+        "residual_peak_db": round(float(20 * np.log10(peak_r + EPS)), 2),
         "applied_gain_db": gain_db,
         "seconds": round(m / sr, 2),
     }

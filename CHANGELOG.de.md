@@ -10,6 +10,77 @@ Die Analyseversion (`ANALYSIS_VERSION` in `app/core.py`) wird erhöht, sobald
 sich Messung oder Bewertung ändern. Cache und Ergebnisablage werden dadurch
 ungültig, damit nach einem Update keine alten Bewertungen ausgeliefert werden.
 
+## [Unveröffentlicht]
+
+Die Analyseversion steigt auf 14: Nullprobe, Lautheit im Ausschnitt, Gleichlauf,
+Energieverteilung und der Umgang mit Stille messen jetzt anders. Scan-Ergebnisse
+und Ergebnisablage werden einmal neu gerechnet. `RENDER_VERSION` steigt auf 5.
+
+### Behoben
+
+Datenverlust
+
+- `-o`, `--residual` und `--csv` überschrieben eine Eingabedatei, wenn das Ziel
+  auf sie zeigte, auch über Links und relative Pfade. Der Aufruf bricht jetzt
+  ab, bevor etwas geschrieben wird
+- Die Ergebnisablage leerte und löschte beim Start eine vorhandene Datei namens
+  `.schreibprobe`
+
+Messungen und Bewertungen
+
+- Nullprobe: verglichen wurde die Monosumme. Vertauschte Kanäle galten damit als
+  bitgenau, und bei gegenphasigem Stereo brach sie ab. Sie misst jetzt jeden
+  Kanal und kommt auf denselben Wert wie das Residual. Bei breitem Stereo fällt
+  die Nulltiefe dadurch etwas geringer aus als bisher
+- Nullprobe und Residual: eine lange Pause in der Mitte der Datei ergab einen
+  beliebigen Versatz und „kein gemeinsamer Ursprung“
+- Lautheit und Spitzenpegel eines Ausschnitts enthielten noch Audio hinter
+  dessen Ende
+- Vergleich: bei verschieden langen Dateien zeigte ein identischer Anfang
+  Unterschiede bis 38 dB. Lag eine laute Stelle nur in einer der beiden,
+  verschob das außerdem die ganze Differenz und den gefundenen Versatz
+- Digitale Stille galt als vollbandig bis zur Nyquist-Frequenz. Sie hat jetzt
+  ein eigenes Muster (`stille`) und keine Bandbreite; ein Transcode mit langer
+  Pause wird wieder als solcher erkannt
+- Energieverteilung: Bins knapp unter einer Bandgrenze zählten im Band darüber
+- Gleichlauf: eine Schwankung um 6 Hz verlor zwischen Wow und Flutter bis zu
+  einem Viertel ihres Werts
+- Das Ende einer Aufnahme, das kein volles FFT-Fenster mehr füllte, fehlte in
+  Bild und Bericht
+
+Bild
+
+- Differenzbild: schmale Stellen, an denen A leiser ist als B, verschwanden
+- Der Untertitel nannte mitunter eine andere Bandkante als der Bericht
+
+Weboberfläche und API
+
+- Eine späte Antwort von Nullprobe, Residual oder Störungssuche landete beim
+  inzwischen gewählten Dateipaar, samt Versatz für das A/B-Hören
+- Nach einem Ladefehler ließ sich das Bild der vorigen Datei weiter speichern
+- Der Wechsel zur Einzelanalyse ließ das Vergleichsbild stehen
+- A/B-Hören: der sample-genaue Versatz wurde auf Millisekunden gerundet
+- Wurde eine Datei während des Vergleichs ersetzt, galten die alten Kennzahlen
+  für die neue Fassung
+- Reine Messungen über die API lösten das Aufräumen des Caches nie aus
+
+Kommandozeile
+
+- `--scan --json` hängte mit `--csv` oder `--prune` Text an das JSON an
+- `--quiet` gab Ergebnisse von `--lowfreq`, `--wow`, `--sweep` und `--clicks`
+  trotzdem aus
+- Scans mit `--seconds 5.1` und `5.9` teilten sich ein Ergebnis
+
+Veröffentlichung
+
+- Das Image bekam seine Tags, bevor geprüft war, ob es auf beiden Plattformen
+  startet
+
+### Geändert
+
+- Fehlt eine mit `--null` oder `--residual` verlangte Ausgabe, ist der
+  Rückgabewert 1 statt 0, und die Meldung steht auf der Fehlerausgabe
+
 ## [1.2.0] – 25.12.2026
 
 Die Analyseversion steigt auf 13: Bandbreite, Urteile zu hochgerechneten

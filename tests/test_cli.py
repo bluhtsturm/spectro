@@ -273,3 +273,110 @@ class TestRueckfrage:
         monkeypatch.setattr("builtins.input", ende)
         assert starten(monkeypatch, "--upload-dir", tmp_path, "--delete-all") == 0
         assert (tmp_path / "a.flac").exists()
+
+
+class TestZiele:
+    """Ein Ziel, das auf eine Quelle zeigt, überschrieb die Aufnahme – mit
+    Rückgabewert 0."""
+
+    @pytest.fixture
+    def quelle(self, tmp_path, fullband):
+        ziel = tmp_path / "medien" / "quelle.flac"
+        ziel.parent.mkdir()
+        shutil.copy(fullband, ziel)
+        return ziel
+
+    @pytest.mark.parametrize("weg", ["direkt", "relativ", "symlink", "hardlink"])
+    @pytest.mark.parametrize("art", ["residual", "vergleichsbild", "bild", "csv"])
+    def test_quelle_bleibt_unberuehrt(self, tmp_path, quelle, lossy, monkeypatch, art, weg):
+        ziel = quelle
+        if weg == "relativ":
+            monkeypatch.chdir(tmp_path)
+            ziel = "medien/../medien/quelle.flac"
+        elif weg == "symlink":
+            ziel = tmp_path / "link.flac"
+            ziel.symlink_to(quelle)
+        elif weg == "hardlink":
+            ziel = tmp_path / "zweitname.flac"
+            os.link(quelle, ziel)
+        vorher = quelle.read_bytes()
+        with pytest.raises(SystemExit) as ende:
+            starten(monkeypatch, "--lang", "de", *{
+                "residual": ["--compare", lossy, quelle, "--no-image", "--residual", ziel],
+                "vergleichsbild": ["--compare", lossy, quelle, "-o", ziel],
+                "bild": [quelle, "-o", ziel],
+                "csv": ["--scan", quelle.parent, "--csv", ziel]}[art])
+        assert "Eingabedateien" in str(ende.value)
+        assert quelle.read_bytes() == vorher
+
+    def test_zwei_ausgaben_auf_dasselbe_ziel(self, tmp_path, quelle, monkeypatch):
+        with pytest.raises(SystemExit) as ende:
+            starten(monkeypatch, "--lang", "en", "--compare", quelle, quelle,
+                    "-o", tmp_path / "x", "--residual", tmp_path / "medien" / ".." / "x")
+        assert "same file" in str(ende.value)
+        assert not (tmp_path / "x").exists()
+
+    def test_unbenutztes_ziel_stoert_nicht(self, quelle, capsys, monkeypatch):
+        """Mit --no-image schreibt -o nichts."""
+        assert starten(monkeypatch, quelle, "-o", quelle, "--no-image", "-q") == 0
+
+
+class TestAusgabestroeme:
+    @pytest.mark.parametrize("zusatz", ["csv", "prune"])
+    def test_scan_json_bleibt_json(self, tmp_path, sammlung, capsys, monkeypatch, zusatz):
+        """„CSV geschrieben“ und die Aufräummeldung standen hinter dem JSON."""
+        optionen = {"csv": ["--csv", tmp_path / "s.csv"], "prune": ["--prune"]}[zusatz]
+        starten(monkeypatch, "--scan", sammlung, "--index", tmp_path / "index",
+                "--json", "--seconds", 5, "--lang", "de", *optionen)
+        aus = capsys.readouterr()
+        assert json.loads(aus.out)["count"] == 4
+        assert {"csv": "CSV geschrieben", "prune": "Ergebnisablage"}[zusatz] in aus.err
+
+    @pytest.mark.parametrize("aktion", ["null", "residual"])
+    @pytest.mark.parametrize("modus", ["--json", "--quiet", "--cutoff"])
+    def test_gescheiterter_teilauftrag(self, tmp_path, capsys, monkeypatch, aktion, modus):
+        """Fehlte die verlangte Nullprobe oder das Residual, war der
+        Rückgabewert trotzdem 0 – mit --quiet ohne jede Meldung."""
+        kurz = write_pcm(tmp_path / "kurz.flac", tone(SR // 12, 440), SR)
+        ziel = tmp_path / "rest.flac"
+        optionen = {"null": ["--null"], "residual": ["--residual", ziel]}[aktion]
+        assert starten(monkeypatch, "--compare", kurz, kurz, "--no-image", modus,
+                       "--lang", "de", *optionen) == 1
+        aus = capsys.readouterr()
+        if modus == "--json":
+            assert json.loads(aus.out)[aktion]["error"]
+        else:
+            assert {"null": "Nullprobe:", "residual": "Residual:"}[aktion] in aus.err
+        assert not ziel.exists()
+
+    def test_quiet_schweigt_auch_bei_messungen(self, clicks, capsys, monkeypatch):
+        """--quiet verspricht „nur Fehler ausgeben“."""
+        assert starten(monkeypatch, clicks, "--no-image", "--quiet", "--lang", "de",
+                       "--cutoff", "--lowfreq", "--clicks", "--wow", "--sweep") == 0
+        aus = capsys.readouterr()
+        assert aus.out == ""
+        assert t("err.no_sweep", "de") in aus.err         # keine Tonfolge: ein Fehler
+
+
+class TestScanDauer:
+    def test_nachkommastellen_zaehlen(self, tmp_path, capsys, monkeypatch):
+        """5,1 und 5,9 s teilten sich einen Eintrag der Ergebnisablage."""
+        ordner = tmp_path / "medien"
+        ordner.mkdir()
+        write_pcm(ordner / "ton.flac", tone(SR * 8, 440), SR)
+        gerechnet = []
+        for sekunden in (5.1, 5.9, 5.9, 5, "5.0"):
+            assert starten(monkeypatch, "--scan", ordner, "--json", "--index",
+                           tmp_path / "index", "--seconds", sekunden) == 0
+            gerechnet.append(json.loads(capsys.readouterr().out)["computed"])
+        assert gerechnet == [1, 1, 0, 1, 0]
+
+    def test_ganze_sekunden_behalten_ihren_namen(self):
+        assert core.scan_kennung(60.0, "de") == "quickcheck:60:de"
+        assert core.scan_kennung(5.1, "en") == "quickcheck:5.1:en"
+
+    @pytest.mark.parametrize("wert", ["nan", "inf", "0", "-3"])
+    def test_unbrauchbare_dauer(self, tmp_path, monkeypatch, wert):
+        with pytest.raises(SystemExit) as ende:
+            starten(monkeypatch, "--scan", tmp_path, f"--seconds={wert}")
+        assert "seconds" in str(ende.value)

@@ -335,6 +335,109 @@ class TestMessungenAusDerAblage:
         assert de["verdict"]["text"] != en["verdict"]["text"]
 
 
+class TestAblageRegeln:
+    """Was unter welchem Schlüssel liegt und wann der Cache schrumpft."""
+
+    @pytest.fixture
+    def cache(self, app_env, monkeypatch, tmp_path):
+        monkeypatch.setattr(app_env[1], "CACHE_DIR", tmp_path)
+        return tmp_path
+
+    def test_dateiwechsel_waehrend_der_rechnung(self, app_env, cache, monkeypatch):
+        """Der Schlüssel der Kennzahlen entstand erst nach dem Rechnen: wurde
+        die Datei inzwischen ersetzt, lagen die alten Werte unter der neuen."""
+        client, web, basis = app_env
+        ordner = basis / "medien" / "Alben"
+        a = ordner / "fassung.flac"
+        neu = (ordner / "clicks.flac").read_bytes()
+        shutil.copy(ordner / "fullband.flac", a)
+        zeichnen = web.core.render
+
+        def zeichnen_und_ersetzen(*args, **kwargs):
+            ergebnis = zeichnen(*args, **kwargs)
+            a.write_bytes(neu)
+            return ergebnis
+
+        monkeypatch.setattr(web.core, "render", zeichnen_und_ersetzen)
+        q = {"a_root": "musik", "a": "Alben/fassung.flac",
+             "b_root": "musik", "b": "Alben/fullband.flac"}
+        try:
+            assert client.get("/api/compare.png", params=q).status_code == 200
+            werte = client.get("/api/compare.json", params=q).json()
+            assert werte["a"]["size"] == len(neu)
+        finally:
+            a.unlink()
+
+    def test_auch_messungen_raeumen_auf(self, app_env, cache, monkeypatch):
+        """Nur Bilder und Residuen lösten das Aufräumen aus."""
+        import asyncio
+        _, web, basis = app_env
+        f = basis / "medien" / "Alben" / "fullband.flac"
+        monkeypatch.setattr(web, "CACHE_MAX_MB", 1)
+        for i in range(3):
+            web._letztes_aufraeumen = -100.0          # Drossel abgelaufen
+            asyncio.run(web.measured("report", [f], web.Params(), {"versuch": i},
+                                     lambda: {"daten": "x" * 600 * 1024}))
+        assert sum(x.stat().st_size for x in cache.iterdir()) <= 2**20
+
+    def test_bild_und_bericht_nennen_dieselbe_kante(self, app_env, cache, monkeypatch):
+        """Das Bild schätzte seine Bandkante selbst: 22,1 kHz im Untertitel,
+        9,9 kHz im Bericht. Gerechnet wird sie für beide nur einmal."""
+        import numpy as np
+        from app import band
+        from app.i18n import khz
+        from conftest import SR, noise, write_pcm
+        client, web, basis = app_env
+        X = np.fft.rfft(noise(SR * 6))
+        X[6 * 10000:] = 0
+        x = np.fft.irfft(X)
+        x[-SR // 5:] += noise(SR // 5, seed=10)       # kurze Stelle mit vollem Band
+        pfad = write_pcm(basis / "medien" / "Alben" / "kante.flac", x, SR)
+        titel, urteile = [], []
+        zeichnen, urteilen = web.core.render, band.band_analysis
+        monkeypatch.setattr(web.core, "render", lambda *a, **k: (
+            titel.append(k["subtitle"]), zeichnen(*a, **k))[1])
+        monkeypatch.setattr(band, "band_analysis", lambda *a, **k: (
+            urteile.append(1), urteilen(*a, **k))[1])
+        try:
+            for nfft in (2048, 8192):
+                q = {"root": "musik", "path": "Alben/kante.flac", "loudness": 0,
+                     "nfft": nfft, "lang": "de"}
+                assert client.get("/api/spectrogram.png", params=q).status_code == 200
+                kante = client.get("/api/report", params=q).json()["cutoff_hz"]
+                assert 9800 < kante < 10100
+                assert khz(kante, "de") in titel[-1]
+            assert len(urteile) == 1
+        finally:
+            pfad.unlink()
+
+    def test_scan_unterscheidet_nachkommastellen(self, app_env):
+        _, web, _ = app_env
+        namen = [web._scan_setup("musik", "", 1, 10, s, "de")[-1] for s in (60, 5.1, 5.9)]
+        assert namen == ["quickcheck:60:de", "quickcheck:5.1:de", "quickcheck:5.9:de"]
+
+
+class TestVersatzGenauigkeit:
+    def test_ein_sample_bleibt_erhalten(self, client, app_env, monkeypatch):
+        """Mit drei Nachkommastellen ging der Versatz zwischen A und B auf
+        ganze Millisekunden verloren, das sind 44 Samples."""
+        _, web, _ = app_env
+        befehle = []
+        original = web.asyncio.create_subprocess_exec
+
+        async def mitschreiben(*cmd, **kwargs):
+            befehle.append(cmd)
+            return await original(*cmd, **kwargs)
+
+        monkeypatch.setattr(web.asyncio, "create_subprocess_exec", mitschreiben)
+        for start in (1.0, 1.0 + 1 / 44100):
+            assert client.get("/api/audio", params={
+                "root": "musik", "path": "Alben/fullband.flac",
+                "start": f"{start:.6f}", "duration": "0.5"}).status_code == 200
+        a, b = (float(cmd[cmd.index("-ss") + 1]) for cmd in befehle)
+        assert (b - a) * 44100 == pytest.approx(1, abs=0.05)
+
+
 class TestSymlinks:
     """Browser und Scan zeigen nur, was sich auch öffnen lässt."""
 

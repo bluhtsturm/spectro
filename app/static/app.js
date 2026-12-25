@@ -13,6 +13,7 @@ const state = {
   zoom: null,       // {start, duration, fmin, fmax}
   view: null,       // Zeitfenster des aktuellen Bildes
   objectUrl: null,
+  bildVon: null,    // Auswahl, zu der das Bild gehört
   hoeren: "a",      // welche Fassung beim Abspielen läuft (Vergleich)
   versatz: 0,       // A-Zeit = B-Zeit + versatz [s]
   versatzGenau: false,
@@ -452,11 +453,29 @@ function buildUrl(kind) {
   return "/api/spectrogram.png?" + q;
 }
 
+// Zu welcher Auswahl das gezeigte Bild gehört
+const bildAuswahl = () => JSON.stringify([state.a, state.compare && state.b]);
+
+function bildEntfernen() {
+  stopAudio();
+  state.boxes = [];
+  state.view = null;
+  if (state.objectUrl) URL.revokeObjectURL(state.objectUrl);
+  state.objectUrl = null;
+  $("spec").removeAttribute("src");
+  $("dl").removeAttribute("href");
+  $("dl").download = "";
+  $("viewer").hidden = true;
+  $("report").replaceChildren();
+}
+
 let renderToken = 0;
 async function render() {
   const compare = state.compare && state.a && state.b;
   if (!state.a) return;
   const token = ++renderToken;
+  const auswahl = bildAuswahl();
+  messungenVerwerfen();
   $("error").hidden = true;
   $("busy").hidden = false;
   $("render").disabled = true;
@@ -474,6 +493,7 @@ async function render() {
     state.boxes = JSON.parse(r.headers.get("X-Plot-Box") || "[]");
     if (state.objectUrl) URL.revokeObjectURL(state.objectUrl);
     state.objectUrl = URL.createObjectURL(blob);
+    state.bildVon = auswahl;
     $("spec").src = state.objectUrl;
     $("dl").href = state.objectUrl;
     $("dl").download = (compare ? "vergleich_" : "") +
@@ -487,6 +507,9 @@ async function render() {
     loadReport(compare);
   } catch (e) {
     if (token === renderToken) {
+      // Das Bild einer anderen Datei darf nicht unter der neuen Auswahl stehen
+      // bleiben: es ließ sich weiter speichern und bemessen
+      if (state.bildVon !== auswahl) bildEntfernen();
       $("error").hidden = false;
       $("error").textContent = T("msg.analysisFailed", { msg: e.message });
     }
@@ -625,8 +648,9 @@ function segmentQuelle(abBildanfang) {
   const datei = hoertB() ? state.b : state.a;
   const verschiebung = hoertB() ? -state.versatz : 0;
   const q = new URLSearchParams({ root: datei.root, path: datei.path,
-    start: Math.max(0, (b.t0 || 0) + abBildanfang + verschiebung).toFixed(3),
-    duration: Math.max(b.t1 - b.t0 - abBildanfang, 0.2).toFixed(3) });
+    // sechs Stellen: mit dreien ging der sample-genaue Versatz wieder verloren
+    start: Math.max(0, (b.t0 || 0) + abBildanfang + verschiebung).toFixed(6),
+    duration: Math.max(b.t1 - b.t0 - abBildanfang, 0.2).toFixed(6) });
   return "/api/audio?" + q;
 }
 
@@ -1010,26 +1034,73 @@ function drawScan() {
   };
 }
 
-/* ------------------------------------------------------------ Nullprobe */
-async function runNullTest() {
-  if (!state.a || !state.b) return;
-  const btn = $("nulltest");
-  btn.disabled = true;
-  btn.textContent = T("clicks.searching");
-  const rep = $("report");
-  try {
-    const q = new URLSearchParams(params());
+/* ------------------------------------------------- Messungen auf Abruf */
+// Wofür eine Messung gilt: Dateien und Zeitausschnitt. Ändert sich davon etwas,
+// während sie läuft, gehört ihre Antwort nicht mehr zum gezeigten Bild.
+const messStand = (paar) => JSON.stringify([
+  state.a, paar && state.compare && state.b,
+  state.zoom && state.zoom.start, state.zoom && state.zoom.duration]);
+
+const laufend = {};   // Knopf -> laufender Auftrag
+
+// Gibt Knöpfe frei, deren Auftrag nicht mehr zur Auswahl passt. Vorher landete
+// die späte Antwort beim nächsten Dateipaar - samt Karte und A/B-Versatz.
+function messungenVerwerfen() {
+  for (const [knopf, auftrag] of Object.entries(laufend)) {
+    if (auftrag.stand !== messStand(auftrag.paar)) knopfFreigeben(knopf);
+  }
+}
+
+function knopfFreigeben(knopf) {
+  delete laufend[knopf];
+  $(knopf).disabled = false;
+  $(knopf).textContent = T("ctl." + knopf);
+}
+
+// Ruft eine Messung ab und hängt ihre Karte an den Bericht. `inhalt` baut die
+// Karte aus der Antwort; `paar` heißt: gemessen werden A und B.
+async function messung({ knopf, karte, titel, url, inhalt, paar = false,
+                         belegt = "clicks.searching" }) {
+  if (!state.a || (paar && !state.b)) return;
+  const auftrag = { paar, stand: messStand(paar) };
+  laufend[knopf] = auftrag;
+  $(knopf).disabled = true;
+  $(knopf).textContent = T(belegt);
+  const q = new URLSearchParams(params());
+  if (paar) {
     q.set("a_root", state.a.root); q.set("a", state.a.path);
     q.set("b_root", state.b.root); q.set("b", state.b.path);
-    const n = await jget("/api/nulltest?" + q);
+  } else {
+    q.set("root", state.a.root); q.set("path", state.a.path);
+  }
+  if (knopf === "residual") q.set("gain_db", $("residual_gain").value || "0");
+  let c;
+  try {
+    const antwort = await jget(url + "?" + q);
+    if (laufend[knopf] !== auftrag) return;
+    c = inhalt(antwort, q);
+  } catch (e) {
+    if (laufend[knopf] !== auftrag) return;
+    c = card(T(titel), [[T("card.error"), e.message]]);
+  }
+  knopfFreigeben(knopf);
+  const alt = document.getElementById(karte);
+  if (alt) alt.remove();
+  c.id = karte;
+  $("report").appendChild(c);
+}
+
+/* ------------------------------------------------------------ Nullprobe */
+const runNullTest = () => messung({
+  knopf: "nulltest", karte: "nullcard", titel: "card.nulltest",
+  url: "/api/nulltest", paar: true,
+  inhalt: (n) => {
     // Ohne gemeinsamen Ursprung ist der gefundene Versatz Zufall
     if (Math.abs(n.correlation) >= 0.5) {
-      state.versatz = n.offset_ms / 1000;
+      state.versatz = n.offset_samples / n.sample_rate;   // offset_ms ist gerundet
       state.versatzGenau = true;
     }
-    const old = document.getElementById("nullcard");
-    if (old) old.remove();
-    const c = card(T("card.nulltest"), [
+    return card(T("card.nulltest"), [
       [T("f.nulldepth"), n.residual_db.toFixed(2) + " dB"],
       [T("f.peakRes"), n.residual_peak_db.toFixed(2) + " dBFS"],
       [T("f.correlation"), n.correlation.toFixed(4)],
@@ -1037,70 +1108,32 @@ async function runNullTest() {
       [T("f.gain"), (n.gain_db >= 0 ? "+" : "") + n.gain_db.toFixed(2) + " dB"],
       [T("f.analysed"), fmtTime(n.analysed_seconds)],
     ], verdictHtml(n.verdict));
-    c.id = "nullcard";
-    rep.appendChild(c);
-  } catch (e) {
-    const c = card(T("card.nulltest"), [[T("card.error"), e.message]]);
-    c.id = "nullcard";
-    rep.appendChild(c);
-  } finally {
-    btn.disabled = false;
-    btn.textContent = T("ctl.nulltest");
-  }
-}
+  },
+});
 
 /* --------------------------------------------------------------- Residual */
-async function makeResidual() {
-  if (!state.a || !state.b) return;
-  const btn = $("residual");
-  btn.disabled = true;
-  btn.textContent = T("residual.calculating");
-  try {
-    const q = new URLSearchParams(params());
-    q.set("a_root", state.a.root); q.set("a", state.a.path);
-    q.set("b_root", state.b.root); q.set("b", state.b.path);
-    q.set("gain_db", $("residual_gain").value || "0");
-    const r = await jget("/api/residual.json?" + q);
-    const old = document.getElementById("rescard");
-    if (old) old.remove();
-    const c = card(T("card.residual"), [
-      [T("f.level"), `${r.residual_db.toFixed(1)} dB`],
-      [T("f.peakRes"), `${r.residual_peak_db.toFixed(1)} dBFS`],
-      [T("f.crest"), `${r.crest_db.toFixed(0)} dB (${r.source_crest_db.toFixed(0)} dB)`],
-      r.quiet_rel_db != null && [T("f.quiet"), `${r.quiet_rel_db.toFixed(1)} dB`],
-      r.loud_rel_db != null && [T("f.loud"), `${r.loud_rel_db.toFixed(1)} dB`],
-      r.shape_correlation != null && [T("f.shape"), r.shape_correlation.toFixed(2)],
-      [T("f.offset"), `${r.offset_ms.toFixed(2)} ms`],
-      [T("f.duration"), fmtTime(r.seconds)],
-    ], verdictHtml(r.verdict) +
-      `<div class="events"><audio controls preload="none" style="width:100%;margin-top:8px"
-         src="/api/residual?${q}"></audio></div>
-       <div class="events"><a class="ghost" download href="/api/residual?${q}">${esc(T("residual.save"))}</a></div>`);
-    c.id = "rescard";
-    $("report").appendChild(c);
-  } catch (e) {
-    const c = card(T("card.residual"), [[T("card.error"), e.message]]);
-    c.id = "rescard";
-    $("report").appendChild(c);
-  } finally {
-    btn.disabled = false;
-    btn.textContent = T("ctl.residual");
-  }
-}
+const makeResidual = () => messung({
+  knopf: "residual", karte: "rescard", titel: "card.residual",
+  url: "/api/residual.json", paar: true, belegt: "residual.calculating",
+  inhalt: (r, q) => card(T("card.residual"), [
+    [T("f.level"), `${r.residual_db.toFixed(1)} dB`],
+    [T("f.peakRes"), `${r.residual_peak_db.toFixed(1)} dBFS`],
+    [T("f.crest"), `${r.crest_db.toFixed(0)} dB (${r.source_crest_db.toFixed(0)} dB)`],
+    r.quiet_rel_db != null && [T("f.quiet"), `${r.quiet_rel_db.toFixed(1)} dB`],
+    r.loud_rel_db != null && [T("f.loud"), `${r.loud_rel_db.toFixed(1)} dB`],
+    r.shape_correlation != null && [T("f.shape"), r.shape_correlation.toFixed(2)],
+    [T("f.offset"), `${r.offset_ms.toFixed(2)} ms`],
+    [T("f.duration"), fmtTime(r.seconds)],
+  ], verdictHtml(r.verdict) +
+    `<div class="events"><audio controls preload="none" style="width:100%;margin-top:8px"
+       src="/api/residual?${q}"></audio></div>
+     <div class="events"><a class="ghost" download href="/api/residual?${q}">${esc(T("residual.save"))}</a></div>`),
+});
 
 /* -------------------------------------------------------- Störungssuche */
-async function findClicks() {
-  if (!state.a) return;
-  const btn = $("clicks");
-  btn.disabled = true;
-  btn.textContent = T("clicks.searching");
-  try {
-    const q = new URLSearchParams(params());
-    q.set("root", state.a.root);
-    q.set("path", state.a.path);
-    const r = await jget("/api/clicks?" + q);
-    const old = document.getElementById("clickcard");
-    if (old) old.remove();
+const findClicks = () => messung({
+  knopf: "clicks", karte: "clickcard", titel: "card.impulses", url: "/api/clicks",
+  inhalt: (r) => {
     const c = card(T("card.impulses"), [
       [T("f.found"), r.count],
       [T("f.perMinute"), r.per_minute],
@@ -1108,11 +1141,8 @@ async function findClicks() {
       [T("f.analysed"), fmtTime(r.analysed_seconds)],
     ], verdictHtml(r.verdict) + (r.events.length
       ? '<div class="events" id="events"></div>' : ""));
-    c.id = "clickcard";
-    $("report").appendChild(c);
-
     // Zeitmarken anklickbar: springt an die Stelle und zoomt hinein
-    const box = document.getElementById("events");
+    const box = c.querySelector("#events");
     if (box) {
       r.events.slice(0, 60).forEach((e) => {
         const b = document.createElement("button");
@@ -1126,64 +1156,29 @@ async function findClicks() {
         box.appendChild(b);
       });
     }
-  } catch (e) {
-    const c = card(T("card.impulses"), [[T("card.error"), e.message]]);
-    c.id = "clickcard";
-    $("report").appendChild(c);
-  } finally {
-    btn.disabled = false;
-    btn.textContent = T("ctl.clicks");
-  }
-}
+    return c;
+  },
+});
 
 /* ---------------------------------------------------------- Gleichlauf */
-async function measureWow() {
-  if (!state.a) return;
-  const btn = $("wow");
-  btn.disabled = true;
-  btn.textContent = T("clicks.searching");
-  try {
-    const q = new URLSearchParams(params());
-    q.set("root", state.a.root);
-    q.set("path", state.a.path);
-    const r = await jget("/api/wowflutter?" + q);
-    const old = document.getElementById("wowcard");
-    if (old) old.remove();
-    const c = card(T("card.wow"), [
-      [T("f.carrier"), `${r.carrier_hz.toFixed(2)} Hz`],
-      r.nominal_hz != null && [T("f.nominal"), `${r.nominal_hz.toFixed(0)} Hz`],
-      r.speed_deviation_pct != null
-        && [T("f.speed"), `${r.speed_deviation_pct.toFixed(2)} %`],
-      [T("f.wow"), `${r.wow_pct.toFixed(3)} %`],
-      [T("f.flutter"), `${r.flutter_pct.toFixed(3)} %`],
-      [T("f.modulation"), `${r.dominant_mod_hz.toFixed(2)} Hz`],
-      [T("f.analysed"), fmtTime(r.analysed_seconds)],
-    ], verdictHtml(r.verdict));
-    c.id = "wowcard";
-    $("report").appendChild(c);
-  } catch (e) {
-    const c = card(T("card.wow"), [[T("card.error"), e.message]]);
-    c.id = "wowcard";
-    $("report").appendChild(c);
-  } finally {
-    btn.disabled = false;
-    btn.textContent = T("ctl.wow");
-  }
-}
+const measureWow = () => messung({
+  knopf: "wow", karte: "wowcard", titel: "card.wow", url: "/api/wowflutter",
+  inhalt: (r) => card(T("card.wow"), [
+    [T("f.carrier"), `${r.carrier_hz.toFixed(2)} Hz`],
+    r.nominal_hz != null && [T("f.nominal"), `${r.nominal_hz.toFixed(0)} Hz`],
+    r.speed_deviation_pct != null
+      && [T("f.speed"), `${r.speed_deviation_pct.toFixed(2)} %`],
+    [T("f.wow"), `${r.wow_pct.toFixed(3)} %`],
+    [T("f.flutter"), `${r.flutter_pct.toFixed(3)} %`],
+    [T("f.modulation"), `${r.dominant_mod_hz.toFixed(2)} Hz`],
+    [T("f.analysed"), fmtTime(r.analysed_seconds)],
+  ], verdictHtml(r.verdict)),
+});
 
 /* ------------------------------------------------- Frequenzgang/Trennung */
-async function measureSweep() {
-  if (!state.a) return;
-  const btn = $("sweep");
-  btn.disabled = true;
-  btn.textContent = T("clicks.searching");
-  try {
-    const q = new URLSearchParams(params());
-    q.set("root", state.a.root);
-    q.set("path", state.a.path);
-    const r = await jget("/api/sweep?" + q);
-    const old = document.getElementById("sweepcard");
-    if (old) old.remove();
+const measureSweep = () => messung({
+  knopf: "sweep", karte: "sweepcard", titel: "card.sweep", url: "/api/sweep",
+  inhalt: (r) => {
     const kv = [[T("f.steps"), r.steps.length]];
     if (r.channel_separation_db != null)
       kv.push([T("f.separation"),
@@ -1200,18 +1195,10 @@ async function measureSweep() {
                  <div class="bars">${zeilen}</div>`;
     }
     const c = card(T("card.sweep"), kv, verdictHtml(r.verdict) + balken);
-    c.id = "sweepcard";
     c.classList.add("wide");
-    $("report").appendChild(c);
-  } catch (e) {
-    const c = card(T("card.sweep"), [[T("card.error"), e.message]]);
-    c.id = "sweepcard";
-    $("report").appendChild(c);
-  } finally {
-    btn.disabled = false;
-    btn.textContent = T("ctl.sweep");
-  }
-}
+    return c;
+  },
+});
 
 /* ------------------------------------------------------------ Permalink */
 function writeHash() {
@@ -1251,6 +1238,14 @@ function setMode(compare) {
   browse(state.path);
 }
 
+// Mit zwei gewählten Dateien zeigt jeder Modus ein anderes Bild. Vorher blieb
+// der Vergleich stehen, und "Bild speichern" lieferte drei Bildfelder.
+function modusWechseln(compare) {
+  if (compare === state.compare) return;
+  setMode(compare);
+  if (state.a && state.b) render();
+}
+
 function initEvents() {
   $("lang").onchange = (e) => switchLanguage(e.target.value);
   $("root").onchange = () => { state.root = $("root").value; browse(""); };
@@ -1262,8 +1257,8 @@ function initEvents() {
   $("sweep").onclick = measureSweep;
   $("residual").onclick = makeResidual;
   $("filter").oninput = filterList;
-  $("mode-single").onclick = () => setMode(false);
-  $("mode-compare").onclick = () => setMode(true);
+  $("mode-single").onclick = () => modusWechseln(false);
+  $("mode-compare").onclick = () => modusWechseln(true);
   $("swap").onclick = () => {
     if (!state.a || !state.b) return;      // sonst bliebe ein leerer Slot zurück
     [state.a, state.b] = [state.b, state.a];

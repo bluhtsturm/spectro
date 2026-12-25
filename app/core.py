@@ -38,7 +38,6 @@ from .band import (  # noqa: F401
     band_energy,
     band_report,
     cutoff_hz,
-    estimate_cutoff,
     signal_bandwidth,
     spectral_edge,
     tonal_peaks,
@@ -87,10 +86,9 @@ from .render import (  # noqa: F401
     pick_ticks,
     remap,
     render,
-    resample_cols,
     target_freqs,
 )
-from .report import quickcheck, summary  # noqa: F401
+from .report import quickcheck, scan_kennung, summary  # noqa: F401
 from .band import to_db  # noqa: F401
 from .stft import (  # noqa: F401
     Analysis,

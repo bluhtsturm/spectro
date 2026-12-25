@@ -122,6 +122,15 @@ class TestSchreibbarkeit:
         SidecarStore(ort)
         assert list(ort.iterdir()) == []
 
+    def test_probe_laesst_vorhandene_dateien_stehen(self, tmp_path):
+        """Die Probe hieß fest „.schreibprobe“: eine Datei, die zufällig so
+        hieß, wurde beim Start geleert und gelöscht."""
+        vorhanden = tmp_path / ".schreibprobe"
+        vorhanden.write_bytes(b"behalten")
+        SidecarStore(tmp_path)
+        assert vorhanden.read_bytes() == b"behalten"
+        assert list(tmp_path.iterdir()) == [vorhanden]
+
     def test_neuer_ordner_wird_angelegt(self, tmp_path):
         ablage = SidecarStore(tmp_path / "a" / "b" / "c")
         assert ablage.enabled and (tmp_path / "a" / "b" / "c").is_dir()

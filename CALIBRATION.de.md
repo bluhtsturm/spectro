@@ -528,13 +528,18 @@ erzeugte Töne mit genau vorgegebenem Effektivwert:
 | Vorgabe | gemessen | Modulationsfrequenz |
 |---|---|---|
 | 0,00 % (unmoduliert) | 0,000 % | – |
-| 0,10 % bei 0,55 Hz | 0,098 % | 0,49 Hz |
-| 0,30 % bei 0,55 Hz | 0,295 % | 0,49 Hz |
+| 0,10 % bei 0,55 Hz | 0,099 % | 0,49 Hz |
+| 0,30 % bei 0,55 Hz | 0,296 % | 0,49 Hz |
 | 0,50 % bei 3,0 Hz | 0,500 % | 2,93 Hz |
 
 Die Abweichung bleibt unter zwei Prozent des Messwerts, ein unmodulierter Ton
 ergibt exakt null. Die Auflösung des Modulationsspektrums beträgt 0,24 Hz,
 weshalb 0,55 Hz als 0,49 Hz erscheint.
+
+An den Bandgrenzen wird zwischen zwei Stützstellen interpoliert. Früher fehlte
+die Strecke zwischen dem letzten Wert unter und dem ersten über 6 Hz: 0,10 % bei
+genau 6 Hz ergaben 0,048 % Wow und 0,054 % Flutter, zusammen nur 0,072 %. Jetzt
+sind es 0,070 % und 0,071 %, und Wow² + Flutter² ergibt den Gesamtwert.
 
 **Voraussetzung ist ein Dauerton.** Als Kriterium dient der Anteil der
 Spektralspitze an der Gesamtenergie: reines Rauschen 0,003, Musik 0,05, ein
@@ -545,7 +550,7 @@ Schwankung moduliert den Messton selbst: bei 3150 Hz und 0,1 % Wow verteilt
 sich seine Energie über rund ±5 Hz, bei 30 s Analysedauer also über mehr als
 hundert Bins. Mit ±3 Bins kam ein solcher Ton (12 s Prüfsignal) auf 0,11
 und wurde abgewiesen, mit ±1 % auf 1,00. Bei 315, 1000 und 3150 Hz wird dieselbe
-Schwankung jetzt gleich genau getroffen (0,10 % als 0,098 %); Rauschen und
+Schwankung jetzt gleich genau getroffen (0,10 % als 0,099 %); Rauschen und
 eine Akkordfolge mit Vibrato bleiben bei 0,003 bis 0,01.
 
 **An einer echten Messschallplatte** (315 Hz nach DIN, über einen

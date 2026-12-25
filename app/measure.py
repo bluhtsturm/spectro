@@ -164,7 +164,7 @@ def wow_flutter(path: str, p: Params | None = None, nominal_hz: float | None = N
     langsame Wow von dem schnelleren Flutter.
 
     Gegen kuenstlich erzeugte Toene mit bekannter Schwankung geprueft: 0,10 %
-    wurden als 0,098 % gemessen, 0,30 % als 0,295 %, und ein unmodulierter Ton
+    wurden als 0,099 % gemessen, 0,30 % als 0,296 %, und ein unmodulierter Ton
     ergab 0,000 %.
     """
     p = (p or Params()).validate()
@@ -212,8 +212,14 @@ def wow_flutter(path: str, p: Params | None = None, nominal_hz: float | None = N
     fr, P = _welch(abw - abw.mean(), 1000.0)
 
     def band(lo, hi):
-        sel = (fr >= lo) & (fr < hi)
-        return float(np.sqrt(np.trapezoid(P[sel], fr[sel]))) if sel.any() else 0.0
+        # Die Raender werden interpoliert, sonst fehlt die Strecke zwischen dem
+        # letzten Bin des einen und dem ersten des naechsten Bandes: eine
+        # Schwankung bei genau 6 Hz verlor so ein Viertel ihres Werts. So gilt
+        # wow^2 + flutter^2 = gesamt^2.
+        hi = min(hi, float(fr[-1]))
+        innen = fr[(fr > lo) & (fr < hi)]
+        grenzen = np.concatenate(([lo], innen, [hi]))
+        return float(np.sqrt(np.trapezoid(np.interp(grenzen, fr, P), grenzen)))
 
     wow, flutter, gesamt = band(0.2, 6.0), band(6.0, 100.0), band(0.2, 100.0)
     spitze = float(fr[int(np.argmax(P))])

@@ -10,6 +10,80 @@ The analysis version (`ANALYSIS_VERSION` in `app/core.py`) goes up whenever a
 measurement or a verdict changes. That invalidates cache and result index, so
 that no stale verdicts are served after an update.
 
+## [Unreleased]
+
+The analysis version goes up to 14: null test, loudness of a section, speed
+stability, energy distribution and the handling of silence now measure
+differently. Scan results and the result index are recomputed once.
+`RENDER_VERSION` goes up to 5.
+
+### Fixed
+
+Data loss
+
+- `-o`, `--residual` and `--csv` overwrote an input file when the target pointed
+  to it, through links and relative paths as well. The call now stops before
+  anything is written
+- On start the result index emptied and deleted an existing file named
+  `.schreibprobe`
+
+Measurements and verdicts
+
+- Null test: it compared the mono sum. Swapped channels therefore counted as
+  bit-identical, and with stereo in opposite phase it gave up. It now measures
+  every channel and arrives at the same value as the residual. With wide stereo
+  the null depth therefore comes out slightly shallower than before
+- Null test and residual: a long pause in the middle of the file led to an
+  arbitrary offset and “no common origin”
+- Loudness and peak level of a section still included audio beyond its end
+- Comparison: with files of different length an identical beginning showed
+  differences of up to 38 dB. A loud passage in only one of them also shifted
+  the whole difference and the offset that was found
+- Digital silence counted as full bandwidth up to the Nyquist frequency. It now
+  has its own pattern (`stille`) and no bandwidth; a transcode with a long pause
+  is recognised as one again
+- Energy distribution: bins just below a band limit counted in the band above
+- Speed stability: a fluctuation around 6 Hz lost up to a quarter of its value
+  between wow and flutter
+- The end of a recording that no longer filled a whole FFT window was missing
+  from image and report
+
+Image
+
+- Difference view: narrow spots where A is quieter than B disappeared
+- The subtitle sometimes gave a different band edge than the report
+
+Web interface and API
+
+- A late answer from the null test, the residual or the impulse scan ended up
+  with the pair of files selected in the meantime, including the offset for A/B
+  listening
+- After a loading error the image of the previous file could still be saved
+- Switching to single analysis left the comparison image in place
+- A/B listening: the sample-accurate offset was rounded to milliseconds
+- If a file was replaced during a comparison, the old figures were served for the
+  new version
+- Measurements alone, requested through the API, never triggered the cache
+  clean-up
+
+Command line
+
+- `--scan --json` appended text to the JSON when combined with `--csv` or
+  `--prune`
+- `--quiet` still printed the results of `--lowfreq`, `--wow`, `--sweep` and
+  `--clicks`
+- Scans with `--seconds 5.1` and `5.9` shared one result
+
+Publishing
+
+- The image received its tags before it was checked that it starts on both
+  platforms
+
+### Changed
+
+- If an output requested with `--null` or `--residual` is missing, the exit code
+  is 1 instead of 0, and the message goes to standard error
+
 ## [1.2.0] – 2026-12-25
 
 The analysis version goes up to 13: bandwidth, verdicts on upsampled files,

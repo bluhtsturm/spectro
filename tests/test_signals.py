@@ -380,3 +380,54 @@ class TestDekodierung:
             ["L", "R", "C", "LFE", "Lb", "Rb", "Ls", "Rs"]
         # ebenfalls acht Kanäle, aber andere
         assert "LFE" not in core._channel_labels({"channel_layout": "7.1(wide)"}, 8)
+
+
+class TestLautheitImAusschnitt:
+    @pytest.mark.parametrize("beginn", [None, 1.0])
+    def test_audio_hinter_dem_ende_zaehlt_nicht(self, tmp_path, beginn):
+        """Begrenzt war nur die Ausgabe, nicht was die Messfilter sahen: eine
+        laute Stelle direkt nach dem Ausschnitt bestimmte dessen Spitze
+        (−0,9 statt −46 dBFS)."""
+        leise = tone(SR, 440, amp=0.005)
+        davor = [tone(SR, 440, amp=0.5)] if beginn else []
+        kurz = write_pcm(tmp_path / "kurz.flac", leise, SR)
+        lang = write_pcm(tmp_path / "lang.flac",
+                         np.concatenate([*davor, leise, leise * 180]), SR)
+        soll = core.loudness(str(kurz))
+        ist = core.loudness(str(lang), beginn, 1.0)
+        assert ist["samples"] == SR
+        for feld in ("peak_dbfs", "true_peak_dbfs", "rms_dbfs", "lufs_integrated"):
+            assert ist[feld] == pytest.approx(soll[feld], abs=0.1), feld
+
+
+class TestLetztesFenster:
+    def test_ende_der_aufnahme_zaehlt_mit(self, tmp_path):
+        """Was hinter dem letzten vollen Fenster lag, fiel weg."""
+        p = core.Params()                               # Fenster 2048, Vorschub 512
+        x = np.concatenate((np.zeros(2048), noise(511)))
+        a = core.analyse(str(write_pcm(tmp_path / "ende.flac", x, SR)), p)
+        assert a.mags[0].shape[1] == 2
+        assert a.mags[0][:, 0].max() == 0 and a.mags[0][:, 1].max() > 0
+
+    @pytest.mark.parametrize("samples,spalten", [
+        (2047, 1), (2048, 1), (2049, 2), (2560, 2), (2561, 3)])
+    def test_nur_bei_neuen_samples(self, tmp_path, samples, spalten):
+        pfad = write_pcm(tmp_path / f"{samples}.flac", noise(samples), SR)
+        assert core.analyse(str(pfad), core.Params()).mags[0].shape[1] == spalten
+
+    def test_harter_schnitt_macht_keinen_knackser(self, tmp_path):
+        """Mit Nullen aufgefüllt stünde am Ende ein Sprung, der über das ganze
+        Spektrum streut – jede hart geschnittene Datei bekäme dort einen Strich."""
+        pfad = write_pcm(tmp_path / "ton.flac", tone(SR + 300, 1000), SR)
+        mag = core.analyse(str(pfad), core.Params()).mags[0]
+        oben = 20 * np.log10(mag[200:].max(axis=0) + 1e-9)        # ab 4,3 kHz
+        assert oben[-1] < np.median(oben) + 6
+
+    def test_auch_nach_dem_verdichten(self, tmp_path):
+        """Der Nachzügler kann die Verdichtung noch einmal verdoppeln; das
+        gemeldete Raster muss dazu passen."""
+        p = core.Params(max_cols=200)
+        for n in (2048 + 512 * 398 + 1, 2048 + 512 * 399, 2048 + 512 * 399 + 1):
+            a = core.analyse(str(write_pcm(tmp_path / f"{n}.flac", noise(n), SR)), p)
+            fenster = 1 + -(-(n - 2048) // 512)
+            assert a.mags[0].shape[1] == -(-fenster // a.pool), (n, a.pool)

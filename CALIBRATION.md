@@ -514,13 +514,19 @@ artificially generated tones with an exactly specified RMS value:
 | Specified | measured | modulation frequency |
 |---|---|---|
 | 0.00 % (unmodulated) | 0.000 % | – |
-| 0.10 % at 0.55 Hz | 0.098 % | 0.49 Hz |
-| 0.30 % at 0.55 Hz | 0.295 % | 0.49 Hz |
+| 0.10 % at 0.55 Hz | 0.099 % | 0.49 Hz |
+| 0.30 % at 0.55 Hz | 0.296 % | 0.49 Hz |
 | 0.50 % at 3.0 Hz | 0.500 % | 2.93 Hz |
 
 The deviation stays below two percent of the reading, and an unmodulated tone
 gives exactly zero. The modulation spectrum resolves 0.24 Hz, which is why
 0.55 Hz appears as 0.49 Hz.
+
+At the band limits the spectrum is interpolated between two points. The stretch
+between the last value below and the first one above 6 Hz used to be missing:
+0.10 % at exactly 6 Hz came out as 0.048 % wow and 0.054 % flutter, only 0.072 %
+together. Now it is 0.070 % and 0.071 %, and wow² + flutter² gives the combined
+value.
 
 **A steady tone is required.** The criterion is the share of the spectral peak
 in total energy: pure noise 0.003, music 0.05, a test tone 0.48 to 1.00. The
@@ -531,7 +537,7 @@ The fluctuation modulates the test tone itself: at 3150 Hz and 0.1 % wow its
 energy spreads over roughly ±5 Hz, which at 30 s of analysis is more than a
 hundred bins. With ±3 bins such a tone (12 s test signal) reached 0.11 and
 was rejected; with ±1 % it reaches 1.00. At 315, 1000 and 3150 Hz the same
-fluctuation is now measured equally well (0.10 % as 0.098 %); noise and a
+fluctuation is now measured equally well (0.10 % as 0.099 %); noise and a
 chord sequence with vibrato stay at 0.003 to 0.01.
 
 **On a real test record** (315 Hz per DIN, captured through a turntable):

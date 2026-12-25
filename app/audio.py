@@ -123,13 +123,15 @@ def loudness(path: str, start=None, duration=None) -> dict:
     if start:
         cmd += ["-ss", _sekunden(start)]
     cmd += ["-i", path]
-    if duration:
-        cmd += ["-t", _sekunden(duration)]
+    # Das Ende gehoert in den Filter: "-t" hinter der Eingabe begrenzt nur die
+    # Ausgabe, die Messfilter davor sahen noch Audio dahinter - eine laute
+    # Stelle kurz nach dem Ausschnitt bestimmte dann dessen Spitzenpegel.
+    schnitt = f"atrim=duration={_sekunden(duration)}," if duration else ""
     # asplit: ebur128 rechnet intern in doppelter Genauigkeit. Haengt astats
     # in derselben Kette dahinter, misst es die konvertierten Samples und
     # meldet unsinnige Bittiefen (z. B. 40/44 statt 20/24).
     cmd += ["-vn", "-filter_complex",
-            "[0:a]asplit=2[e][s];"
+            f"[0:a]{schnitt}asplit=2[e][s];"
             "[e]ebur128=peak=true:framelog=verbose[eo];"
             "[s]astats=measure_perchannel=none[so]",
             "-map", "[eo]", "-map", "[so]", "-f", "null", "-"]
@@ -164,6 +166,13 @@ def loudness(path: str, start=None, duration=None) -> dict:
     if m:
         out["bit_depth_used"] = int(m[-1][0])
         out["bit_depth_effective"] = int(m[-1][1])
+    if "samples" in out and "peak_dbfs" not in out:
+        # Digitale Stille: der Spitzenpegel ist -inf. Jedes Sample liegt dann
+        # "an der Spitze" und kein Bit ist benutzt - daraus wurde "0 echte Bits,
+        # aus geringerer Aufloesung hochgerechnet".
+        for feld in ("abs_peak_count", "flat_factor", "bit_depth_used",
+                     "bit_depth_effective"):
+            out.pop(feld, None)
     if "peak_dbfs" in out and "rms_dbfs" in out:
         out["crest_db"] = round(out["peak_dbfs"] - out["rms_dbfs"], 2)
     return out

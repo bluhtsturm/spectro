@@ -115,7 +115,7 @@ window.I18N = {
     "f.meanabs": "mittlerer |Δ|", "f.p90": "90-Perzentil |Δ|", "f.maxabs": "max |Δ|",
     "of": "{a} von {b}",
     "pattern.voll": "kein Steilabfall", "pattern.konstant": "konstante Bandkante",
-    "pattern.hochgesampelt": "hochgesampelt",
+    "pattern.hochgesampelt": "hochgesampelt", "pattern.stille": "digitale Stille",
     "warn.fakeDepth": ("Nur {used} echte Bits in einem {container}-bit-Container – die " +
                        "untersten Bits sind konstant null, die Datei wurde also aus " +
                        "geringerer Auflösung hochgerechnet."),
@@ -269,7 +269,7 @@ window.I18N = {
     "f.meanabs": "mean |Δ|", "f.p90": "90th percentile |Δ|", "f.maxabs": "max |Δ|",
     "of": "{a} of {b}",
     "pattern.voll": "no steep drop", "pattern.konstant": "constant band edge",
-    "pattern.hochgesampelt": "upsampled",
+    "pattern.hochgesampelt": "upsampled", "pattern.stille": "digital silence",
     "warn.fakeDepth": ("Only {used} real bits inside a {container}-bit container – the " +
                        "lowest bits are constantly zero, so the file was scaled up from a " +
                        "lower resolution."),

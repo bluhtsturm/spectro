@@ -58,14 +58,10 @@ class SidecarStore:
             # trotzdem nicht beschreibbar sein. Ohne diese Probe meldete sich
             # die Ablage als aktiv, verwarf aber jeden Eintrag - der Scan
             # rechnete jedes Mal neu, ohne dass es irgendwo auffiel.
-            probe = self.base / ".schreibprobe"
-            try:
-                probe.write_text("", encoding="utf-8")
-            finally:
-                try:
-                    probe.unlink()
-                except OSError:
-                    pass
+            # Unter eigenem Namen: der fruehere feste Name ".schreibprobe" leerte
+            # und loeschte eine Datei, die zufaellig so hiess.
+            with tempfile.NamedTemporaryFile(dir=self.base, prefix=".schreibprobe-"):
+                pass
 
     @staticmethod
     def _root_dir(root: str) -> str:

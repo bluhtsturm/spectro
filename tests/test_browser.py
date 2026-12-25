@@ -504,10 +504,130 @@ class TestZusammenspiel:
         versatz = seite.page.evaluate("""async (r) => {
             state.a = { root: "proben", path: "a" }; state.b = { root: "proben", path: "b" };
             state.versatz = 0; state.versatzGenau = false;
-            jget = async () => ({ offset_ms: 500, correlation: r, gain_db: 0,
+            jget = async () => ({ offset_ms: 500, offset_samples: 22050,
+              correlation: r, gain_db: 0,
               residual_db: -3, residual_peak_db: 0, analysed_seconds: 1, sample_rate: 44100,
               verdict: { level: "warn", text: "x" } });
             await runNullTest();
             return [state.versatz, state.versatzGenau];
         }""", korrelation)
         assert versatz == ([0.5, True] if uebernommen else [0, False])
+
+
+class TestAuswahlwechsel:
+    """Was zur vorigen Auswahl gehört, darf nicht unter der neuen stehen."""
+
+    @pytest.fixture
+    def vergleich(self, seite):
+        seite.page.click("#mode-compare")
+        seite.page.wait_for_selector(".item .pick button")
+        seite.datei_waehlen("fullband", "A")
+        seite.warte_auf_bild()
+        seite.datei_waehlen("lossy", "B")
+        self.warte_auf_felder(seite, 3)
+        seite.page.wait_for_selector("#report .card:nth-child(3)", timeout=60000)
+        return seite
+
+    @staticmethod
+    def warte_auf_felder(seite, anzahl):
+        seite.page.wait_for_function(
+            "(n) => state.boxes.length === n && $('busy').hidden", arg=anzahl,
+            timeout=60000)
+
+    @pytest.mark.parametrize("knopf,karte,adresse,scheitert", [
+        ("nulltest", "nullcard", "/api/nulltest", False),
+        ("residual", "rescard", "/api/residual.json", False),
+        ("clicks", "clickcard", "/api/clicks", False),
+        ("nulltest", "nullcard", "/api/nulltest", True),
+    ])
+    def test_spaete_antwort_gilt_nicht_mehr(self, vergleich, knopf, karte, adresse,
+                                            scheitert):
+        """Die Karte der alten Dateien landete im neuen Bericht, ihr Versatz
+        beim neuen Paar."""
+        page = vergleich.page
+        page.evaluate("""([adresse, scheitert]) => {
+            const holen = jget;
+            const tor = new Promise((ok) => { window.freigeben = ok; });
+            jget = async (url) => {
+                if (!url.startsWith(adresse)) return holen(url);
+                const antwort = await holen(url);
+                await tor;
+                if (scheitert) throw new Error("zu spät");
+                window.beantwortet = true;
+                return antwort;
+            };
+        }""", [adresse, scheitert])
+        page.click(f"#{knopf}")
+        assert page.locator(f"#{knopf}").is_disabled()
+        # A und B wechseln, damit auch die Messung an A allein hinfällig wird
+        page.click("#swap")
+        page.wait_for_function("() => $('busy').hidden && !state.versatzGenau")
+        page.wait_for_selector("#report .card:nth-child(3)", timeout=60000)
+        assert page.locator(f"#{knopf}").is_enabled()
+        beschriftung = page.locator(f"#{knopf}").inner_text()
+        vorher = page.evaluate("() => state.versatz")
+        page.evaluate("() => freigeben()")
+        page.wait_for_timeout(1000)
+        assert page.locator(f"#{karte}").count() == 0
+        assert page.evaluate("() => [state.versatz, state.versatzGenau]") == [vorher, False]
+        assert page.locator(f"#{knopf}").inner_text() == beschriftung
+
+    def test_moduswechsel_zeichnet_neu(self, vergleich):
+        """Im Einzelmodus standen weiter drei Bildfelder, und „Bild speichern“
+        lieferte den Vergleich."""
+        page = vergleich.page
+        page.click("#mode-single")
+        self.warte_auf_felder(vergleich, 1)
+        assert page.evaluate("() => $('dl').download") == "fullband.png"
+        page.click("#mode-compare")
+        self.warte_auf_felder(vergleich, 3)
+        assert page.evaluate("() => $('dl').download") == "vergleich_fullband.png"
+
+    def test_permalink_zeichnet_nur_einmal(self, vergleich, browser):
+        vergleich.page.evaluate("() => writeHash()")
+        neu = browser.new_page()
+        try:
+            bilder = []
+            neu.on("request", lambda r: bilder.append(r.url) if ".png?" in r.url else None)
+            neu.goto(vergleich.page.evaluate("() => location.href"),
+                     wait_until="networkidle")
+            neu.wait_for_function("() => state.boxes.length === 3", timeout=60000)
+            assert len(bilder) == 1 and "/api/compare.png" in bilder[0], bilder
+        finally:
+            neu.close()
+
+    def test_versatz_eines_samples_kommt_an(self, vergleich):
+        """Beim Umschalten A/B ging er auf ganze Millisekunden verloren."""
+        starts = vergleich.page.evaluate("""() => {
+            state.hoeren = "b";
+            return [0, 1 / 44100].map((versatz) => {
+                state.versatz = versatz;
+                return +new URL(segmentQuelle(1), location).searchParams.get("start");
+            });
+        }""")
+        assert (starts[0] - starts[1]) * 44100 == pytest.approx(1, abs=0.05)
+
+    def test_ladefehler_nimmt_das_fremde_bild_weg(self, seite):
+        """Die neue Datei war gewählt, gespeichert wurde das Bild der alten."""
+        page = seite.page
+        seite.datei_waehlen("fullband")
+        seite.warte_auf_bild()
+        page.wait_for_selector("#report .card:nth-child(3)", timeout=60000)
+        page.route("**/api/spectrogram.png?*", lambda r: r.fulfill(
+            status=422, json={"detail": "Testfehler"}))
+
+        # Dieselbe Datei, andere Darstellung: ihr Bild darf stehen bleiben
+        page.click("#render")
+        page.wait_for_selector("#error:not([hidden])")
+        assert page.locator("#dl").is_visible()
+
+        seite.datei_waehlen("clicks")
+        page.wait_for_function("() => $('viewer').hidden && !$('error').hidden")
+        assert page.evaluate("() => [state.boxes.length, $('dl').hasAttribute('href'),"
+                             " $('spec').hasAttribute('src'),"
+                             " $('report').childElementCount]") == [0, False, False, 0]
+        page.unroute("**/api/spectrogram.png?*")
+        page.click("#render")
+        seite.warte_auf_bild()
+        assert page.evaluate("() => $('dl').download") == "clicks.png"
+        seite.fehler[:] = [f for f in seite.fehler if "422" not in f]
