@@ -298,7 +298,7 @@ of 96 kHz stereo about 630 MB) and computes the rest block by block.
 
 ```bash
 pip install -r requirements.txt -r requirements-dev.txt
-pytest                 # 414 tests, about 140 seconds
+pytest                 # 415 tests, about 140 seconds
 pytest --ignore=tests/test_browser.py   # without a browser, about 95 seconds
 ruff check app spectro.py tests
 ```
