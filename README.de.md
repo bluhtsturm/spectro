@@ -305,7 +305,7 @@ fünf Minuten 96 kHz Stereo rund 630 MB) und rechnet den Rest blockweise.
 
 ```bash
 pip install -r requirements.txt -r requirements-dev.txt
-pytest                 # 414 Tests, rund 140 Sekunden
+pytest                 # 415 Tests, rund 140 Sekunden
 pytest --ignore=tests/test_browser.py   # ohne Browser, rund 95 Sekunden
 ruff check app spectro.py tests
 ```

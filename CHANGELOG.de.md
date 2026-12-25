@@ -10,7 +10,7 @@ Die Analyseversion (`ANALYSIS_VERSION` in `app/core.py`) wird erhöht, sobald
 sich Messung oder Bewertung ändern. Cache und Ergebnisablage werden dadurch
 ungültig, damit nach einem Update keine alten Bewertungen ausgeliefert werden.
 
-## [Unveröffentlicht]
+## [1.2.0] – 25.12.2026
 
 Die Analyseversion steigt auf 13: Bandbreite, Urteile zu hochgerechneten
 Dateien, Störungssuche und Dauertöne messen jetzt anders. Scan-Ergebnisse und

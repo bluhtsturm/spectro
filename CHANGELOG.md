@@ -10,7 +10,7 @@ The analysis version (`ANALYSIS_VERSION` in `app/core.py`) goes up whenever a
 measurement or a verdict changes. That invalidates cache and result index, so
 that no stale verdicts are served after an update.
 
-## [Unreleased]
+## [1.2.0] – 2026-12-25
 
 The analysis version goes up to 13: bandwidth, verdicts on upsampled files,
 the impulse scan and steady tones now measure differently. Scan results and the
