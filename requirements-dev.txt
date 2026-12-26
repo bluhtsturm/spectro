@@ -49,7 +49,7 @@ pytest-playwright==0.10.0
     # via -r requirements-dev.in
 python-slugify==8.0.4
     # via pytest-playwright
-ruff==0.17.6
+ruff==0.17.8
     # via -r requirements-dev.in
 text-unidecode==1.3
     # via python-slugify
